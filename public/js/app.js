@@ -2,7 +2,8 @@ import { API } from './api.js';
 import { formatCurrency, formatDateISO } from './utils.js';
 import { fetchWithAuth } from './api.js';
 
-let STATE = { categories: [], transactions: [], accounts: [], charts: {}, shopping: [], words: [] };
+let STATE = { categories: [], categoriesByType: { expense: [], income: [] }, transactions: [], accounts: [], charts: {}, shopping: [], words: [] };
+const DEFAULT_INCOME_CATEGORIES = ['Репетиторство', 'Стипендия', 'Зарплата', 'Фриланс', 'Подарок', 'Проценты', 'Кэшбэк', 'Другое'];
 let CHART_DATA = { dayOfWeekMap: [], dayOfMonthMap: [] };
 let CURRENT_TODO_FILTER = 'urgent';
 let CURRENT_FILTERED_DATA = []; // 🔥 НОВАЯ ПЕРЕМЕННАЯ (хранит результат глобального фильтра)
@@ -170,7 +171,18 @@ async function initData() {
             API.finance.getBalances()
         ]);
         
-        STATE.categories = cats;
+        if (Array.isArray(cats)) {
+            STATE.categories = cats;
+            STATE.categoriesByType = {
+                income: DEFAULT_INCOME_CATEGORIES,
+                expense: cats.filter(c => !DEFAULT_INCOME_CATEGORIES.includes(c) || c === 'Другое')
+            };
+        } else {
+            const expenseCats = cats.expense || [];
+            const incomeCats = (cats.income && cats.income.length) ? cats.income : DEFAULT_INCOME_CATEGORIES;
+            STATE.categoriesByType = { expense: expenseCats, income: incomeCats };
+            STATE.categories = cats.all || [...new Set([...expenseCats, ...incomeCats])].sort();
+        }
         STATE.transactions = txs;
         STATE.accounts = bal.accountsList;
 
@@ -1127,31 +1139,31 @@ function renderBalances(balances) {
 
 // Обновленная функция для заполнения селекта категорий с учетом типа транзакции
 function fillCategorySelects(type = null) {
-    // Если тип не указан, показываем все категории (для фильтра)
+    // Если тип не указан, обновляем список категорий для глобального фильтра
     if (!type || type === 'ALL') {
-        const opts = STATE.categories.map(c => `<option value="${c}">${c}</option>`).join('');
-        document.getElementById('filter-category').innerHTML = '<option value="ALL">Все категории</option>' + opts;
+        const filterSelect = document.getElementById('filter-category');
+        if (filterSelect) {
+            const txCats = STATE.transactions.map(t => t.category).filter(Boolean);
+            const allFilterCats = [...new Set([...STATE.categories, ...txCats])].sort();
+            const opts = allFilterCats.map(c => `<option value="${c}">${c}</option>`).join('');
+            filterSelect.innerHTML = '<option value="ALL">Все категории</option>' + opts;
+        }
     }
 
     // Для модального окна редактирования/добавления транзакции
-    const categorySelect = document.querySelector('select[name="category"]');
+    const categorySelect = document.querySelector('#form-tx select[name="category"]');
     if (categorySelect) {
+        let categories = STATE.categories;
         if (type === 'income') {
-            // Показываем только категории доходов
-            const incomeCategories = STATE.categories.filter(cat =>
-                ['Зарплата', 'Фриланс', 'Подарок', 'Проценты', 'Стипендия', 'Репетиторство', 'Другое'].includes(cat)
-            );
-            categorySelect.innerHTML = incomeCategories.map(c => `<option value="${c}">${c}</option>`).join('');
+            categories = STATE.categoriesByType.income?.length
+                ? STATE.categoriesByType.income
+                : DEFAULT_INCOME_CATEGORIES;
         } else if (type === 'expense') {
-            // Показываем только категории расходов
-            const expenseCategories = STATE.categories.filter(cat =>
-                !['Зарплата', 'Фриланс', 'Подарок', 'Проценты', 'Стипендия', 'Репетиторство', 'Другое'].includes(cat)
-            );
-            categorySelect.innerHTML = expenseCategories.map(c => `<option value="${c}">${c}</option>`).join('');
-        } else {
-            // Показываем все категории (для нового создания)
-            categorySelect.innerHTML = STATE.categories.map(c => `<option value="${c}">${c}</option>`).join('');
+            categories = STATE.categoriesByType.expense?.length
+                ? STATE.categoriesByType.expense
+                : STATE.categories;
         }
+        categorySelect.innerHTML = categories.map(c => `<option value="${c}">${c}</option>`).join('');
     }
 }
 
@@ -1188,14 +1200,20 @@ function openTxModal(tx = null) {
         form.amount.value = tx.amount;
         // Заполняем категории в зависимости от типа транзакции
         fillCategorySelects(tx.type);
+        if (tx.category && !Array.from(form.category.options).some(opt => opt.value === tx.category)) {
+            const opt = document.createElement('option');
+            opt.value = tx.category;
+            opt.textContent = tx.category;
+            form.category.appendChild(opt);
+        }
         form.category.value = tx.category;
         form.tag.value = tx.tag || '';
         form.comment.value = tx.comment || '';
     } else {
         form.id.value = '';
         form.date.value = formatDateISO(new Date());
-        // Для новой транзакции показываем все категории
-        fillCategorySelects();
+        // Заполняем категории под выбранный по умолчанию тип (expense)
+        fillCategorySelects(form.type.value);
     }
     modal.classList.remove('hidden');
     modal.classList.add('flex');

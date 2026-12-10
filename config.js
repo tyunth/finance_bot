@@ -63,6 +63,17 @@ const INCOME_CATEGORIES = [
     ['Зарплата', 'Другое (Доход)'],
 ];
 
+const DEFAULT_INCOME_CATEGORIES = [
+    'Репетиторство',
+    'Стипендия',
+    'Зарплата',
+    'Фриланс',
+    'Подарок',
+    'Проценты',
+    'Кэшбэк',
+    'Другое'
+];
+
 const STATE = {
     AWAITING_EXPENSE_AMOUNT: 'AWAITING_EXPENSE_AMOUNT',
     AWAITING_EXPENSE_COMMENT: 'AWAITING_EXPENSE_COMMENT',
@@ -102,6 +113,7 @@ module.exports = {
     AUTO_TAGS,
     EXPENSE_CATEGORIES,
     INCOME_CATEGORIES,
+    DEFAULT_INCOME_CATEGORIES,
 	calendarId: process.env.GOOGLE_CALENDAR_ID,
     STATE
 };

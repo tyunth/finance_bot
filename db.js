@@ -107,7 +107,7 @@ function initializeTables() {
         )`);
 
         // Миграция для заполнения type в существующих категориях
-        db.run("UPDATE categories SET type = 'income' WHERE name IN ('Зарплата', 'Фриланс', 'Подарок', 'Проценты') AND (type IS NULL OR type = '')", () => {});
+        db.run("UPDATE categories SET type = 'income' WHERE name IN ('Зарплата', 'Фриланс', 'Подарок', 'Проценты', 'Стипендия', 'Репетиторство', 'Кэшбэк') AND (type IS NULL OR type = '')", () => {});
         db.run("UPDATE categories SET type = 'expense' WHERE type IS NULL OR type = ''", () => {});
 
         db.run(`CREATE TABLE IF NOT EXISTS health_stats (
@@ -238,6 +238,16 @@ function initializeTables() {
 
         // Миграция для utility_readings (comment)
         db.run(`ALTER TABLE utility_readings ADD COLUMN comment TEXT`, () => {});
+
+        // Сидим базовые категории доходов существующим пользователям, если их ещё нет
+        db.all("SELECT telegram_id FROM users WHERE telegram_id IS NOT NULL", (err, users) => {
+            if (err || !users) return;
+            users.forEach(u => {
+                ensureDefaultIncomeCategories(u.telegram_id).catch(e => {
+                    console.error('Ошибка сидинга категорий доходов:', e);
+                });
+            });
+        });
     
 }
 
@@ -647,19 +657,50 @@ async function createReceipt(userId, data, photoFileId) {
     });
 }
 
+const pendingIncomeCategorySeeds = new Map();
+
+async function ensureDefaultIncomeCategories(userId) {
+    if (!userId) return [...config.DEFAULT_INCOME_CATEGORIES];
+
+    if (pendingIncomeCategorySeeds.has(userId)) {
+        return pendingIncomeCategorySeeds.get(userId);
+    }
+
+    const promise = (async () => {
+        const existing = await dbAll(
+            "SELECT name FROM categories WHERE user_id = ? AND type = 'income' ORDER BY id ASC",
+            [userId]
+        );
+        if (existing.length > 0) {
+            return existing.map(r => r.name);
+        }
+
+        const now = new Date().toISOString();
+        for (const name of config.DEFAULT_INCOME_CATEGORIES) {
+            await dbRun(
+                "INSERT INTO categories (user_id, name, type, created_at) VALUES (?, ?, 'income', ?)",
+                [userId, name, now]
+            );
+        }
+        return [...config.DEFAULT_INCOME_CATEGORIES];
+    })().finally(() => {
+        pendingIncomeCategorySeeds.delete(userId);
+    });
+
+    pendingIncomeCategorySeeds.set(userId, promise);
+    return promise;
+}
+
 // Получить категории пользователя (возвращает простой массив строк)
 async function getUserCategories(userId, type = 'expense') {
-    return new Promise((resolve, reject) => {
-        db.all(
-            "SELECT name FROM categories WHERE user_id = ? AND type = ?", 
-            [userId, type], 
-            (err, rows) => {
-                if (err) reject(err);
-                // Превращаем [{name: 'Еда'}, {name: 'Дом'}] -> ['Еда', 'Дом']
-                else resolve(rows.map(r => r.name)); 
-            }
-        );
-    });
+    if (type === 'income') {
+        return ensureDefaultIncomeCategories(userId);
+    }
+    const rows = await dbAll(
+        "SELECT name FROM categories WHERE user_id = ? AND type = ? ORDER BY id ASC",
+        [userId, type]
+    );
+    return rows.map(r => r.name);
 }
 
 // (На будущее) Добавить новую категорию
@@ -729,18 +770,15 @@ async function createUser(telegramId, username, firstName) {
         { name: 'Связь', type: 'expense' },
         { name: 'Кафе', type: 'expense' },
         { name: 'Спорт', type: 'expense' },
-        { name: 'Зарплата', type: 'income' },
-        { name: 'Фриланс', type: 'income' },
-        { name: 'Подарок', type: 'income' },
-        { name: 'Проценты', type: 'income' }
+        ...config.DEFAULT_INCOME_CATEGORIES.map(name => ({ name, type: 'income' }))
     ];
 
-    // 3. Записываем категории в базу
+    // 3. Записываем категории в базу (привязываем к telegramId, как и все остальные запросы)
     // Используем Promise.all, чтобы добавить их параллельно и быстро
     const promises = DEFAULTS.map(cat => 
         dbRun(
             'INSERT INTO categories (user_id, name, type, created_at) VALUES (?, ?, ?, ?)', 
-            [newUserId, cat.name, cat.type, now]
+            [telegramId, cat.name, cat.type, now]
         )
     );
 

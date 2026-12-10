@@ -67,25 +67,41 @@ router.post('/transactions/add', safeHandler(async (req, res) => {
         targetAccount: data.type === 'income' ? 'Основной' : null
     };
     await db.addTransaction(txData);
-    if (data.comment && data.category) await db.learnKeyword(data.comment, data.category);
+    if (data.type === 'expense' && data.comment && data.category) await db.learnKeyword(data.comment, data.category);
     res.json({ status: 'ok' });
 }));
 
 router.post('/transactions/edit', safeHandler(async (req, res) => {
-    const { id, amount, category, comment, tag } = req.body;
+    const { id, amount, category, comment, tag, type, date } = req.body;
     
     // Проверка владельца
-    const tx = await db.dbGet('SELECT user_id FROM transactions WHERE id = ?', [id]);
+    const tx = await db.dbGet('SELECT user_id, type, date, source_account, target_account FROM transactions WHERE id = ?', [id]);
     
     // Если транзакции нет или она чужая
     if (!tx || tx.user_id !== req.userId) {
         return res.status(403).json({ error: 'Access Denied' });
     }
 
-    await db.dbRun(`UPDATE transactions SET amount = ?, category = ?, comment = ?, tag = ? WHERE id = ?`, 
-        [amount, category, comment, tag, id]);
+    const effectiveType = (type === 'income' || type === 'expense') ? type : tx.type;
+    let sourceAccount = tx.source_account;
+    let targetAccount = tx.target_account;
+    if (effectiveType === 'income') {
+        sourceAccount = null;
+        targetAccount = tx.target_account || 'Основной';
+    } else if (effectiveType === 'expense') {
+        sourceAccount = tx.source_account || 'Основной';
+        targetAccount = null;
+    }
+
+    const existingDatePart = tx.date ? String(tx.date).split('T')[0] : '';
+    const effectiveDate = (date && date !== existingDatePart) ? date : tx.date;
+
+    await db.dbRun(
+        `UPDATE transactions SET type = ?, amount = ?, category = ?, comment = ?, tag = ?, date = ?, source_account = ?, target_account = ? WHERE id = ?`, 
+        [effectiveType, parseFloat(amount), category, comment, tag, effectiveDate, sourceAccount, targetAccount, id]
+    );
         
-    if (comment && category) await db.learnKeyword(comment, category);
+    if (effectiveType === 'expense' && comment && category) await db.learnKeyword(comment, category);
     res.json({ status: 'ok' });
 }));
 
@@ -95,7 +111,11 @@ router.get('/categories', safeHandler(async (req, res) => {
     const expenseCats = await db.getUserCategories(req.userId, 'expense');
     const incomeCats = await db.getUserCategories(req.userId, 'income');
     const allCats = [...new Set([...expenseCats, ...incomeCats])].sort();
-    res.json(allCats);
+    res.json({
+        expense: expenseCats,
+        income: incomeCats,
+        all: allCats
+    });
 }));
 
 router.get('/balances', safeHandler(async (req, res) => {
