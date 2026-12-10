@@ -76,7 +76,7 @@ export const API = {
         }
     },
     students: {
-        getAll: () => request('/students'),
+        getAll: (includeInactive = false) => request(includeInactive ? '/students?all=1' : '/students'),
         getStats: (id) => request(`/students/stats?id=${id}`),
         action: (data) => request('/students/action', 'POST', data),
         getDebts: () => request('/debts'),

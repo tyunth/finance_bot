@@ -70,7 +70,11 @@ function initializeTables() {
 
         // Добавляем user_id
         db.run(`CREATE TABLE IF NOT EXISTS students (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, name TEXT, subject TEXT, parents TEXT, school TEXT, grade TEXT, teacher TEXT, phone TEXT, address TEXT, notes TEXT, parent_phone TEXT, lessons_per_week INTEGER DEFAULT 0, schedule_days TEXT DEFAULT '', price REAL DEFAULT 4000
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, name TEXT, subject TEXT, parents TEXT, school TEXT, grade TEXT, teacher TEXT, phone TEXT, address TEXT, notes TEXT, parent_phone TEXT, lessons_per_week INTEGER DEFAULT 0, schedule_days TEXT DEFAULT '', price REAL DEFAULT 4000, is_active INTEGER DEFAULT 1, payment_mode TEXT DEFAULT 'single', subscription_lessons_total INTEGER DEFAULT 0, subscription_lessons_left INTEGER DEFAULT 0, subscription_price REAL DEFAULT 0
+        )`);
+
+        db.run(`CREATE TABLE IF NOT EXISTS student_subscriptions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, student_id INTEGER, student_name TEXT, lessons_count INTEGER, amount REAL, comment TEXT, created_at TEXT
         )`);
 
         // Добавляем user_id
@@ -235,6 +239,12 @@ function initializeTables() {
         // Миграция для students
         db.run(`ALTER TABLE students ADD COLUMN schedule_days TEXT DEFAULT ''`, () => {});
         db.run(`ALTER TABLE students ADD COLUMN price REAL DEFAULT 4000`, () => {});
+        db.run(`ALTER TABLE students ADD COLUMN is_active INTEGER DEFAULT 1`, () => {});
+        db.run(`ALTER TABLE students ADD COLUMN payment_mode TEXT DEFAULT 'single'`, () => {});
+        db.run(`ALTER TABLE students ADD COLUMN subscription_lessons_total INTEGER DEFAULT 0`, () => {});
+        db.run(`ALTER TABLE students ADD COLUMN subscription_lessons_left INTEGER DEFAULT 0`, () => {});
+        db.run(`ALTER TABLE students ADD COLUMN subscription_price REAL DEFAULT 0`, () => {});
+        db.run(`ALTER TABLE lesson_history ADD COLUMN event_id TEXT`, () => {});
 
         // Миграция для utility_readings (comment)
         db.run(`ALTER TABLE utility_readings ADD COLUMN comment TEXT`, () => {});
@@ -403,25 +413,139 @@ async function wasInterestPaidThisMonth(userId, accountName) {
 }
 
 // --- УЧЕНИКИ ---
-async function getStudents(userId) {
-    return dbAll('SELECT * FROM students WHERE user_id = ? ORDER BY name ASC', [userId]);
+async function getStudents(userId, options = {}) {
+    const includeInactive = typeof options === 'boolean' ? options : !!options.includeInactive;
+    if (includeInactive) {
+        return dbAll('SELECT * FROM students WHERE user_id = ? ORDER BY COALESCE(is_active, 1) DESC, name ASC', [userId]);
+    }
+    return dbAll('SELECT * FROM students WHERE user_id = ? AND COALESCE(is_active, 1) = 1 ORDER BY name ASC', [userId]);
 }
+
 async function addStudent(userId, data) {
-    const { name, subject, parents, school, grade, teacher, phone, address, notes, parent_phone, lessons_per_week } = data;
+    const {
+        name, subject, parents, school, grade, teacher, phone, address, notes, parent_phone,
+        lessons_per_week, schedule_days, price, is_active, payment_mode,
+        subscription_lessons_total, subscription_lessons_left, subscription_price
+    } = data;
     return dbRun(
-        `INSERT INTO students (user_id, name, subject, parents, school, grade, teacher, phone, address, notes, parent_phone, lessons_per_week) 
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [userId, name, subject, parents, school, grade, teacher, phone, address, notes, parent_phone, lessons_per_week || 0]
+        `INSERT INTO students (user_id, name, subject, parents, school, grade, teacher, phone, address, notes, parent_phone, lessons_per_week, schedule_days, price, is_active, payment_mode, subscription_lessons_total, subscription_lessons_left, subscription_price) 
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+            userId, name, subject, parents, school, grade, teacher, phone, address, notes, parent_phone,
+            lessons_per_week || 0, schedule_days || '', price || 4000,
+            is_active === undefined ? 1 : (is_active ? 1 : 0),
+            payment_mode || 'single',
+            parseInt(subscription_lessons_total) || 0,
+            parseInt(subscription_lessons_left) || 0,
+            parseFloat(subscription_price) || 0
+        ]
     );
 }
+
 async function updateStudent(data) {
-    const { id, name, subject, parents, school, grade, teacher, phone, address, notes, parent_phone, lessons_per_week, schedule_days } = data;
+    const {
+        id, name, subject, parents, school, grade, teacher, phone, address, notes, parent_phone,
+        lessons_per_week, schedule_days, price, is_active, payment_mode,
+        subscription_lessons_total, subscription_lessons_left, subscription_price
+    } = data;
     return dbRun(
-        `UPDATE students SET name=?, subject=?, parents=?, school=?, grade=?, teacher=?, phone=?, address=?, notes=?, parent_phone=?, lessons_per_week=?, schedule_days=?
+        `UPDATE students SET name=?, subject=?, parents=?, school=?, grade=?, teacher=?, phone=?, address=?, notes=?, parent_phone=?, lessons_per_week=?, schedule_days=?, price=?, is_active=?, payment_mode=?, subscription_lessons_total=?, subscription_lessons_left=?, subscription_price=?
          WHERE id=?`,
-        [name, subject, parents, school, grade, teacher, phone, address, notes, parent_phone, lessons_per_week || 0, schedule_days || '', id]
+        [
+            name, subject, parents, school, grade, teacher, phone, address, notes, parent_phone,
+            lessons_per_week || 0, schedule_days || '', price || 4000,
+            is_active === undefined ? 1 : (is_active ? 1 : 0),
+            payment_mode || 'single',
+            parseInt(subscription_lessons_total) || 0,
+            parseInt(subscription_lessons_left) || 0,
+            parseFloat(subscription_price) || 0,
+            id
+        ]
     );
 }
+
+async function setStudentActive(userId, studentId, isActive) {
+    return dbRun('UPDATE students SET is_active = ? WHERE id = ? AND user_id = ?', [isActive ? 1 : 0, studentId, userId]);
+}
+
+async function purchaseStudentSubscription(userId, { studentId, lessonsCount, amount, date, comment }) {
+    const student = await dbGet('SELECT * FROM students WHERE id = ? AND user_id = ?', [studentId, userId]);
+    if (!student) throw new Error('Ученик не найден');
+
+    const count = parseInt(lessonsCount);
+    const totalAmount = parseFloat(amount);
+    if (!count || count <= 0) throw new Error('Количество уроков должно быть больше 0');
+    if (isNaN(totalAmount) || totalAmount < 0) throw new Error('Некорректная сумма абонемента');
+
+    const txDate = date || new Date().toISOString();
+    const txComment = comment || `Абонемент (${count} ур.)`;
+
+    if (totalAmount > 0) {
+        await addTransaction({
+            userId,
+            type: 'income',
+            amount: totalAmount,
+            category: 'Репетиторство',
+            tag: `Ученик: ${student.name}`,
+            comment: txComment,
+            sourceAccount: null,
+            targetAccount: 'Основной',
+            lesson_type: 'subscription',
+            date: txDate
+        });
+    }
+
+    const currentLeft = parseInt(student.subscription_lessons_left) || 0;
+    const newLeft = currentLeft + count;
+
+    await dbRun(
+        `UPDATE students
+         SET payment_mode = 'subscription',
+             subscription_lessons_total = ?,
+             subscription_lessons_left = ?,
+             subscription_price = ?
+         WHERE id = ? AND user_id = ?`,
+        [count, newLeft, totalAmount, student.id, userId]
+    );
+
+    await dbRun(
+        `INSERT INTO student_subscriptions (user_id, student_id, student_name, lessons_count, amount, comment, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [userId, student.id, student.name, count, totalAmount, txComment, txDate]
+    );
+
+    return dbGet('SELECT * FROM students WHERE id = ?', [student.id]);
+}
+
+async function consumeSubscriptionLesson(userId, studentId, { summary, date, eventId } = {}) {
+    const student = await dbGet('SELECT * FROM students WHERE id = ? AND user_id = ?', [studentId, userId]);
+    if (!student) throw new Error('Ученик не найден');
+
+    const currentLeft = parseInt(student.subscription_lessons_left) || 0;
+    if (currentLeft <= 0) {
+        return { ok: false, student, lessonsLeft: 0 };
+    }
+
+    const lessonsLeft = currentLeft - 1;
+    await dbRun(
+        'UPDATE students SET subscription_lessons_left = ? WHERE id = ? AND user_id = ?',
+        [lessonsLeft, student.id, userId]
+    );
+
+    await addLessonHistory({
+        userId,
+        studentId: student.id,
+        studentName: student.name,
+        date: date || new Date().toISOString(),
+        status: 'completed_subscription',
+        reason: summary || 'Абонемент',
+        lostIncome: 0,
+        eventId: eventId || null
+    });
+
+    return { ok: true, student: { ...student, subscription_lessons_left: lessonsLeft }, lessonsLeft };
+}
+
 async function deleteStudent(id) {
     return dbRun('DELETE FROM students WHERE id = ?', [id]);
 }
@@ -526,12 +650,18 @@ async function deleteUtilityReading(id) {
 
 // --- ПРОЧЕЕ ---
 async function getLessonCount(userId, monthStr) {
-    const result = await dbGet(
+    const txRes = await dbGet(
         `SELECT COUNT(*) as count FROM transactions 
-         WHERE user_id = ? AND type = 'income' AND category = 'Репетиторство' AND date LIKE ?`, 
+         WHERE user_id = ? AND type = 'income' AND category = 'Репетиторство'
+         AND COALESCE(lesson_type, 'regular') != 'subscription' AND date LIKE ?`, 
         [userId, `${monthStr}%`]
     );
-    return result ? result.count : 0;
+    const subRes = await dbGet(
+        `SELECT COUNT(*) as count FROM lesson_history
+         WHERE user_id = ? AND status = 'completed_subscription' AND date LIKE ?`,
+        [userId, `${monthStr}%`]
+    );
+    return (txRes ? txRes.count : 0) + (subRes ? subRes.count : 0);
 }
 
 async function payDebt(debtId) {
@@ -586,11 +716,11 @@ async function deleteTodo(id) {
 
 // --- ИСТОРИЯ УРОКОВ ---
 async function addLessonHistory(data) {
-    const { studentId, studentName, date, status, reason, lostIncome } = data;
+    const { userId, studentId, studentName, date, status, reason, lostIncome, eventId } = data;
     return dbRun(
-        `INSERT INTO lesson_history (student_id, student_name, date, status, reason, lost_income) 
-         VALUES (?, ?, ?, ?, ?, ?)`,
-        [studentId, studentName, date, status, reason, lostIncome || 0]
+        `INSERT INTO lesson_history (user_id, student_id, student_name, date, status, reason, lost_income, event_id) 
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [userId || null, studentId || null, studentName, date, status, reason, lostIncome || 0, eventId || null]
     );
 }
 
@@ -1052,6 +1182,7 @@ module.exports = {
     getProductCategory, learnProductCategory, saveReceiptItems,
     getCategoryByComment, learnKeyword, wasInterestPaidThisMonth,
     getStudents, addStudent, updateStudent, deleteStudent, getStudentStats,
+    setStudentActive, purchaseStudentSubscription, consumeSubscriptionLesson,
 
     // Покупки
     getShoppingList,

@@ -220,8 +220,14 @@
                         <h3 class="font-bold text-red-800 mb-2">⚠️ Долги по оплате</h3>
                         <div id="debts-list" class="grid gap-2 sm:grid-cols-2"></div>
                     </div>
-                    <div class="flex justify-between items-center">
-                        <h2 class="text-2xl font-bold text-gray-900">Ученики</h2>
+                    <div class="flex flex-wrap justify-between items-center gap-4">
+                        <div class="flex flex-wrap items-center gap-3">
+                            <h2 class="text-2xl font-bold text-gray-900">Ученики</h2>
+                            <div class="flex gap-1 p-1 bg-white border border-gray-200 rounded-xl shadow-sm">
+                                <button type="button" id="btn-students-active" class="px-3 py-1.5 rounded-lg text-xs font-bold bg-blue-50 text-blue-600 transition">Активные <span id="students-active-count">0</span></button>
+                                <button type="button" id="btn-students-archive" class="px-3 py-1.5 rounded-lg text-xs font-bold text-gray-500 hover:bg-gray-50 transition">Архив <span id="students-archive-count">0</span></button>
+                            </div>
+                        </div>
                         <button onclick="openStudentModal()" class="bg-blue-600 text-white px-6 py-3 rounded-xl font-bold shadow-lg shadow-blue-200 hover:bg-blue-700 transition">+ Добавить</button>
                     </div>
                     <div id="students-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6"></div>
@@ -462,7 +468,37 @@
                     <input type="text" name="grade" placeholder="Класс" class="border rounded-xl p-3 w-full">
                     <input type="number" name="lessons_per_week" placeholder="Ур/нед" class="border rounded-xl p-3 w-full">
                 </div>
-                <input type="number" name="price" placeholder="Цена урока (KZT)" class="border rounded-xl p-3 w-full" step="100" min="0">
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-xs font-bold text-gray-400 mb-1">Цена разового урока (KZT)</label>
+                        <input type="number" name="price" placeholder="4000" class="border rounded-xl p-3 w-full" step="100" min="0">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-gray-400 mb-1">Тип оплаты</label>
+                        <select name="payment_mode" id="student-payment-mode" class="border rounded-xl p-3 bg-gray-50 w-full">
+                            <option value="single">💵 Разовая оплата</option>
+                            <option value="subscription">🎟 Абонемент (пакет уроков)</option>
+                        </select>
+                    </div>
+                </div>
+                <div id="student-sub-fields" class="hidden grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 bg-purple-50 border border-purple-100 rounded-2xl">
+                    <div>
+                        <label class="block text-xs font-bold text-purple-700 mb-1">Уроков в абонементе</label>
+                        <input type="number" name="subscription_lessons_total" min="0" placeholder="8" class="border border-purple-200 bg-white rounded-xl p-2.5 w-full text-sm font-bold">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-purple-700 mb-1">Осталось уроков</label>
+                        <input type="number" name="subscription_lessons_left" min="0" placeholder="8" class="border border-purple-200 bg-white rounded-xl p-2.5 w-full text-sm font-bold">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-purple-700 mb-1">Цена абонемента</label>
+                        <input type="number" name="subscription_price" min="0" step="100" placeholder="32000" class="border border-purple-200 bg-white rounded-xl p-2.5 w-full text-sm font-bold">
+                    </div>
+                </div>
+                <label class="inline-flex items-center gap-2 text-sm font-bold text-gray-700 cursor-pointer">
+                    <input type="checkbox" name="is_active" value="1" checked class="w-4 h-4 text-blue-600 rounded">
+                    Активный ученик (снимите галочку, чтобы убрать в архив)
+                </label>
                 <textarea name="address" placeholder="Адрес" class="border rounded-xl p-3 w-full"></textarea>
                 <textarea name="notes" placeholder="Заметки" class="border rounded-xl p-3 w-full"></textarea>
                 
@@ -477,12 +513,48 @@
         </div>
     </div>
 
+    <div id="modal-student-sub" class="fixed inset-0 bg-gray-900/50 hidden items-center justify-center z-50 backdrop-blur-sm p-4">
+        <div class="bg-white p-8 rounded-[2rem] shadow-2xl w-full max-w-md">
+            <div class="flex justify-between items-center mb-5">
+                <h2 id="sub-modal-title" class="text-xl font-bold text-gray-900">🎟 Абонемент</h2>
+                <button class="btn-close-modal text-3xl text-gray-400 leading-none">&times;</button>
+            </div>
+            <form id="form-student-sub" class="space-y-4">
+                <input type="hidden" name="id">
+                <div class="grid grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-xs font-bold text-gray-400 mb-1">Кол-во уроков</label>
+                        <input type="number" name="lessonsCount" min="1" required class="border rounded-xl p-3 w-full font-bold">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-gray-400 mb-1">Сумма оплаты (T)</label>
+                        <input type="number" name="amount" min="0" step="100" required class="border rounded-xl p-3 w-full font-bold">
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-gray-400 mb-1">Дата оплаты</label>
+                    <input type="date" name="date" required class="border rounded-xl p-3 bg-gray-50 w-full">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-gray-400 mb-1">Комментарий</label>
+                    <input type="text" name="comment" placeholder="Абонемент (8 ур.)" class="border rounded-xl p-3 w-full">
+                </div>
+                <p class="text-xs text-gray-400">Сумма добавится в доходы (категория «Репетиторство»), а уроки зачислятся на баланс абонемента.</p>
+                <div class="flex justify-end gap-3 pt-2">
+                    <button type="button" class="btn-close-modal px-5 py-2.5 bg-gray-100 rounded-xl font-bold text-gray-600">Отмена</button>
+                    <button type="submit" class="px-6 py-2.5 bg-purple-600 hover:bg-purple-700 text-white rounded-xl font-bold">Оформить</button>
+                </div>
+            </form>
+        </div>
+    </div>
+
     <div id="modal-student-stats" class="fixed inset-0 bg-gray-900/50 hidden items-center justify-center z-50 backdrop-blur-sm">
-        <div class="bg-white p-8 rounded-[2rem] shadow-2xl w-full max-w-lg">
+        <div class="bg-white p-8 rounded-[2rem] shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
             <div class="flex justify-between mb-6">
                 <h2 id="stats-title" class="text-2xl font-bold">Статистика</h2>
                 <button class="btn-close-modal text-3xl text-gray-400">&times;</button>
             </div>
+            <div id="stats-sub-info" class="hidden mb-4 p-3 rounded-xl bg-purple-50 border border-purple-100 text-xs font-bold text-purple-800"></div>
             <div class="grid grid-cols-2 gap-4 mb-6">
                 <div class="bg-green-50 p-4 rounded-xl"><p class="text-xs text-green-600 font-bold uppercase">Всего</p><h3 id="stats-total" class="text-2xl font-bold">0</h3></div>
                 <div class="bg-blue-50 p-4 rounded-xl"><p class="text-xs text-blue-600 font-bold uppercase">Уроков</p><h3 id="stats-count" class="text-2xl font-bold">0</h3></div>

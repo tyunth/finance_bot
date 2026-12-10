@@ -154,6 +154,12 @@ function setupEventListeners() {
     // Ученики
     document.getElementById('form-student')?.addEventListener('submit', handleStudentSubmit);
     document.getElementById('btn-delete-student')?.addEventListener('click', deleteStudent);
+    document.getElementById('btn-students-active')?.addEventListener('click', () => setStudentsFilter('active'));
+    document.getElementById('btn-students-archive')?.addEventListener('click', () => setStudentsFilter('archive'));
+    document.getElementById('student-payment-mode')?.addEventListener('change', (e) => {
+        document.getElementById('student-sub-fields')?.classList.toggle('hidden', e.target.value !== 'subscription');
+    });
+    document.getElementById('form-student-sub')?.addEventListener('submit', handleStudentSubSubmit);
 
     // Корзина и Модалки
     document.getElementById('btn-open-trash')?.addEventListener('click', openTrash);
@@ -643,23 +649,138 @@ window.deleteUtility = async (id) => {
 };
 
 // --- STUDENTS (УЧЕНИКИ) ---
-async function loadStudents() {
-    const list = await API.students.getAll();
-    document.getElementById('students-grid').innerHTML = list.map(s => `
-        <div class="bg-white p-5 rounded-2xl shadow-sm border border-gray-100 hover:shadow-md transition cursor-pointer relative" onclick="openStudentEdit(${s.id})">
-            <div class="flex justify-between items-start mb-2">
-                <h3 class="font-bold text-lg text-gray-900">${s.name}</h3>
-                <span class="text-xs bg-blue-50 text-blue-600 px-2 py-1 rounded font-bold">${s.subject}</span>
+let STUDENTS_FILTER = 'active';
+
+function setStudentsFilter(filter) {
+    STUDENTS_FILTER = filter;
+    const activeBtn = document.getElementById('btn-students-active');
+    const archiveBtn = document.getElementById('btn-students-archive');
+    if (activeBtn && archiveBtn) {
+        activeBtn.className = filter === 'active'
+            ? 'px-3 py-1.5 rounded-lg text-xs font-bold bg-blue-50 text-blue-600 transition'
+            : 'px-3 py-1.5 rounded-lg text-xs font-bold text-gray-500 hover:bg-gray-50 transition';
+        archiveBtn.className = filter === 'archive'
+            ? 'px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-50 text-amber-700 transition'
+            : 'px-3 py-1.5 rounded-lg text-xs font-bold text-gray-500 hover:bg-gray-50 transition';
+    }
+    renderStudentsGrid();
+}
+
+function renderStudentsGrid() {
+    const list = STATE.students || [];
+    const activeList = list.filter(s => s.is_active !== 0);
+    const archiveList = list.filter(s => s.is_active === 0);
+
+    const activeCountEl = document.getElementById('students-active-count');
+    const archiveCountEl = document.getElementById('students-archive-count');
+    if (activeCountEl) activeCountEl.textContent = activeList.length;
+    if (archiveCountEl) archiveCountEl.textContent = archiveList.length;
+
+    const visible = STUDENTS_FILTER === 'archive' ? archiveList : activeList;
+    const grid = document.getElementById('students-grid');
+    if (!grid) return;
+
+    if (!visible.length) {
+        grid.innerHTML = `<div class="col-span-full text-center py-10 text-gray-400 text-sm">${
+            STUDENTS_FILTER === 'archive' ? 'Архив пуст' : 'Активных учеников нет'
+        }</div>`;
+        return;
+    }
+
+    grid.innerHTML = visible.map(s => {
+        const isSub = s.payment_mode === 'subscription';
+        const left = parseInt(s.subscription_lessons_left) || 0;
+        const total = parseInt(s.subscription_lessons_total) || 0;
+        const subBadgeClass = left > 2
+            ? 'bg-green-50 text-green-700 border-green-200'
+            : (left > 0 ? 'bg-amber-50 text-amber-700 border-amber-200' : 'bg-red-50 text-red-600 border-red-200');
+
+        return `
+        <div class="bg-white p-5 rounded-2xl shadow-sm border ${s.is_active === 0 ? 'border-gray-200 opacity-85' : 'border-gray-100'} hover:shadow-md transition cursor-pointer relative flex flex-col justify-between gap-3" onclick="openStudentEdit(${s.id})">
+            <div>
+                <div class="flex justify-between items-start gap-2 mb-2">
+                    <div class="flex items-center gap-2 min-w-0">
+                        <h3 class="font-bold text-lg text-gray-900 truncate">${escapeHtml(s.name)}</h3>
+                        ${s.is_active === 0 ? '<span class="text-[11px] bg-gray-100 text-gray-500 px-2 py-0.5 rounded font-bold shrink-0">Архив</span>' : ''}
+                    </div>
+                    <span class="text-xs bg-blue-50 text-blue-600 px-2 py-1 rounded font-bold shrink-0">${escapeHtml(s.subject)}</span>
+                </div>
+
+                <div class="mb-3 flex flex-wrap items-center gap-2">
+                    ${isSub ? `
+                        <span class="inline-flex items-center gap-1.5 text-xs px-2.5 py-1 rounded-lg border font-bold ${subBadgeClass}">
+                            🎟 Абонемент: ${left}${total ? ` / ${total}` : ''} ур.
+                        </span>
+                        ${left > 0 ? `<button type="button" onclick="event.stopPropagation(); useSubscriptionLesson(${s.id})" class="text-xs px-2 py-1 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-700 font-bold" title="Списать 1 проведённый урок">-1 ур.</button>` : ''}
+                    ` : `
+                        <span class="inline-flex items-center text-xs px-2.5 py-1 rounded-lg bg-gray-50 border border-gray-200 text-gray-600 font-bold">
+                            💵 Разовые • ${formatCurrency(s.price || 4000)}
+                        </span>
+                    `}
+                </div>
+
+                <div class="text-sm text-gray-500 space-y-1">
+                    <p>📍 ${escapeHtml(s.address || '—')}</p>
+                    <p>📱 ${escapeHtml(s.phone || '—')}</p>
+                    <p>👨 ${escapeHtml(s.parents || '—')} (${escapeHtml(s.parent_phone || '—')})</p>
+                </div>
             </div>
-            <div class="text-sm text-gray-500 space-y-1">
-                <p>📍 ${s.address || '—'}</p>
-                <p>📱 ${s.phone || '—'}</p>
-                <p>👨 ${s.parents || '—'} (${s.parent_phone || '—'})</p>
+
+            <div class="flex gap-2 pt-1">
+                <button type="button" onclick="event.stopPropagation(); openStudentSubModal(${s.id})" class="flex-1 py-2 bg-purple-50 hover:bg-purple-100 text-purple-700 text-xs font-bold rounded-xl">💳 Абонемент</button>
+                <button type="button" onclick="event.stopPropagation(); openStudentStats(${s.id})" class="flex-1 py-2 bg-gray-50 hover:bg-gray-100 text-gray-600 text-xs font-bold rounded-xl">📊 Статистика</button>
+                ${s.is_active === 0 ? `<button type="button" onclick="event.stopPropagation(); toggleStudentArchive(${s.id}, true)" class="px-3 py-2 bg-green-50 hover:bg-green-100 text-green-700 text-xs font-bold rounded-xl" title="Вернуть в активные">♻️</button>` : ''}
             </div>
-            <button onclick="event.stopPropagation(); openStudentStats(${s.id})" class="w-full mt-3 py-2 bg-gray-50 hover:bg-gray-100 text-gray-600 text-sm font-bold rounded-xl">📊 Статистика</button>
         </div>
-    `).join('');
+    `}).join('');
+}
+
+async function loadStudents() {
+    STATE.students = await API.students.getAll(true);
+    renderStudentsGrid();
     loadDebts();
+}
+
+window.toggleStudentArchive = async (id, makeActive) => {
+    await API.students.action({ action: 'toggle_active', id, is_active: makeActive ? 1 : 0 });
+    await loadStudents();
+};
+
+window.useSubscriptionLesson = async (id) => {
+    if (!confirm('Списать 1 урок с абонемента?')) return;
+    const res = await API.students.action({ action: 'use_subscription_lesson', id });
+    if (res && res.success === false) {
+        alert('На абонементе не осталось уроков');
+    }
+    await Promise.all([loadStudents(), initData()]);
+};
+
+window.openStudentSubModal = (id) => {
+    const s = (STATE.students || []).find(x => x.id === id);
+    if (!s) return;
+    const modal = document.getElementById('modal-student-sub');
+    const form = document.getElementById('form-student-sub');
+    form.reset();
+    const defaultLessons = parseInt(s.subscription_lessons_total) || (parseInt(s.lessons_per_week) ? parseInt(s.lessons_per_week) * 4 : 8);
+    const defaultAmount = parseFloat(s.subscription_price) || (defaultLessons * (parseFloat(s.price) || 4000));
+
+    document.getElementById('sub-modal-title').textContent = `🎟 Абонемент: ${s.name}`;
+    form.id.value = s.id;
+    form.lessonsCount.value = defaultLessons;
+    form.amount.value = defaultAmount;
+    form.date.value = formatDateISO(new Date());
+    form.comment.value = `Абонемент (${defaultLessons} ур.)`;
+
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+};
+
+async function handleStudentSubSubmit(e) {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(e.target).entries());
+    await API.students.action({ action: 'buy_subscription', ...data });
+    closeAllModals();
+    await initData();
 }
 
 window.openStudentModal = () => {
@@ -668,6 +789,9 @@ window.openStudentModal = () => {
     const form = document.getElementById('form-student');
     form.reset();
     form.id.value = '';
+    form.payment_mode.value = 'single';
+    form.is_active.checked = true;
+    document.getElementById('student-sub-fields')?.classList.add('hidden');
     document.getElementById('btn-delete-student').classList.add('hidden');
 };
 
@@ -677,33 +801,38 @@ window.openStudentEdit = async (id) => {
     const form = document.getElementById('form-student');
     form.reset();
 
-    // Находим ученика в списке (он уже загружен в loadStudents, но STATE.students там не обновлялся)
-    // Лучше сделаем fetch detail или найдем в DOM.
-    // Упростим: загрузим список снова и найдем.
-    const list = await API.students.getAll();
+    const list = STATE.students?.length ? STATE.students : await API.students.getAll(true);
     const s = list.find(x => x.id === id);
     if(s) {
         form.id.value = s.id;
         form.name.value = s.name;
         form.subject.value = s.subject;
-        form.phone.value = s.phone;
-        form.parents.value = s.parents;
-        form.parent_phone.value = s.parent_phone;
+        form.phone.value = s.phone || '';
+        form.parents.value = s.parents || '';
+        form.parent_phone.value = s.parent_phone || '';
+        document.querySelectorAll('input[name="weekdays"]').forEach(cb => cb.checked = false);
         if (s.schedule_days) {
             const days = s.schedule_days.split(',').map(d => d.trim());
             document.querySelectorAll('input[name="weekdays"]').forEach(cb => {
                 cb.checked = days.includes(cb.value);
             });
         }
-        form.address.value = s.address;
-        form.notes.value = s.notes;
-        form.school.value = s.school;
-        form.grade.value = s.grade;
-        form.lessons_per_week.value = s.lessons_per_week;
+        form.address.value = s.address || '';
+        form.notes.value = s.notes || '';
+        form.school.value = s.school || '';
+        form.grade.value = s.grade || '';
+        form.lessons_per_week.value = s.lessons_per_week || 0;
         form.price.value = s.price || 4000;
+        form.payment_mode.value = s.payment_mode || 'single';
+        form.subscription_lessons_total.value = s.subscription_lessons_total || 0;
+        form.subscription_lessons_left.value = s.subscription_lessons_left || 0;
+        form.subscription_price.value = s.subscription_price || 0;
+        form.is_active.checked = s.is_active !== 0;
+        document.getElementById('student-sub-fields')?.classList.toggle('hidden', form.payment_mode.value !== 'subscription');
         document.getElementById('btn-delete-student').classList.remove('hidden');
     } else {
         form.id.value = '';
+        document.getElementById('student-sub-fields')?.classList.add('hidden');
         document.getElementById('btn-delete-student').classList.add('hidden');
     }
 };
@@ -716,40 +845,45 @@ window.openStudentStats = async (id) => {
     // Получаем данные (API.students.getStats возвращает JSON объект)
     const data = await API.students.getStats(id); 
     const s = data.student;
-    const txs = data.transactions;
+    const txs = data.transactions || [];
+    const lessonHistory = data.lessonHistory || [];
+    const subLessons = lessonHistory.filter(h => h.status === 'completed_subscription');
+    const singleTxs = txs.filter(t => t.lesson_type !== 'subscription');
+
+    document.getElementById('stats-title').textContent = `Статистика: ${s.name}`;
+    const subInfoEl = document.getElementById('stats-sub-info');
+    if (subInfoEl) {
+        if (s.payment_mode === 'subscription') {
+            subInfoEl.classList.remove('hidden');
+            subInfoEl.textContent = `🎟 Абонемент: осталось ${s.subscription_lessons_left || 0} из ${s.subscription_lessons_total || 0} ур. • Тариф: ${formatCurrency(s.subscription_price || 0)}`;
+        } else {
+            subInfoEl.classList.add('hidden');
+        }
+    }
     
     // 1. Итоговые цифры
     const total = txs.reduce((a,b)=>a+b.amount,0);
     document.getElementById('stats-total').textContent = formatCurrency(total);
-    document.getElementById('stats-count').textContent = txs.length;
+    document.getElementById('stats-count').textContent = singleTxs.length + subLessons.length;
     
     // 2. Расчет ПЛАНА на текущий месяц
     const now = new Date();
     const currentMonthKey = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}`;
-    // Считаем ФАКТ (сколько оплат было в этом месяце)
-    const fact = txs.filter(t => t.date.startsWith(currentMonthKey)).length;
+    const fact = singleTxs.filter(t => t.date.startsWith(currentMonthKey)).length
+        + subLessons.filter(h => String(h.date || '').startsWith(currentMonthKey)).length;
     
     let plan = 0;
-    
-    // 🔥 ЛОГИКА ДНЕЙ НЕДЕЛИ
-    // s.schedule_days - это строка типа "1,4" (Пн, Чт) или пустая
     if (s.schedule_days && s.schedule_days.trim() !== '') {
-        const targetDays = s.schedule_days.split(',').map(Number); // [1, 4]
+        const targetDays = s.schedule_days.split(',').map(Number);
         const year = now.getFullYear();
         const month = now.getMonth(); 
         const daysInMonth = new Date(year, month + 1, 0).getDate();
-        
-        // Пробегаем по всем дням месяца
         for (let d = 1; d <= daysInMonth; d++) {
-            let dayOfWeek = new Date(year, month, d).getDay(); // 0=Вс, 1=Пн...
-            if (dayOfWeek === 0) dayOfWeek = 7; // Приводим к нашему формату (1=Пн ... 7=Вс)
-            
-            if (targetDays.includes(dayOfWeek)) {
-                plan++;
-            }
+            let dayOfWeek = new Date(year, month, d).getDay();
+            if (dayOfWeek === 0) dayOfWeek = 7;
+            if (targetDays.includes(dayOfWeek)) plan++;
         }
     } else {
-        // Фоллбэк: если дни не заданы, просто умножаем кол-во в неделю на 4
         plan = (s.lessons_per_week || 0) * 4;
     }
     
@@ -762,31 +896,50 @@ window.openStudentStats = async (id) => {
         const k = t.date.substr(0,7); // YYYY-MM
         months[k] = (months[k]||0) + t.amount;
     });
+    const sortedMonthKeys = Object.keys(months).sort();
     
     STATE.charts.student = new Chart(ctx, {
         type: 'bar',
         data: {
-            labels: Object.keys(months).sort(),
-            datasets: [{ label: 'Оплаты', data: Object.values(months), backgroundColor: '#3b82f6' }]
+            labels: sortedMonthKeys,
+            datasets: [{ label: 'Оплаты', data: sortedMonthKeys.map(k => months[k]), backgroundColor: '#3b82f6' }]
         },
         options: { responsive: true, maintainAspectRatio: false }
     });
     
-    // 4. Список последних оплат
-    document.getElementById('stats-history').innerHTML = txs.slice(0, 10).map(t => `
-        <div class="flex justify-between border-b pb-1 text-xs">
-            <span>${t.date.split('T')[0]}</span>
-            <span class="font-bold text-green-600">+${formatCurrency(t.amount)}</span>
+    // 4. Объединенная история оплат и списаний по абонементу
+    const historyItems = [
+        ...txs.map(t => ({
+            date: t.date,
+            label: t.lesson_type === 'subscription' ? `🎟 ${t.comment || 'Абонемент'}` : `💵 ${t.comment || 'Урок'}`,
+            value: `+${formatCurrency(t.amount)}`,
+            cls: 'text-green-600'
+        })),
+        ...subLessons.map(h => ({
+            date: h.date,
+            label: `✅ Проведён по абонементу`,
+            value: '-1 ур.',
+            cls: 'text-purple-600'
+        }))
+    ].sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 15);
+
+    document.getElementById('stats-history').innerHTML = historyItems.map(item => `
+        <div class="flex justify-between border-b pb-1 text-xs gap-2">
+            <span class="text-gray-400 shrink-0">${String(item.date || '').split('T')[0]}</span>
+            <span class="truncate flex-1 text-gray-700">${escapeHtml(item.label)}</span>
+            <span class="font-bold shrink-0 ${item.cls}">${item.value}</span>
         </div>
-    `).join('');
-    
-    // (Опционально) Если у тебя в HTML модалки есть поля для "Плана" и "Факта", 
-    // можешь добавить их обновление здесь. Но в базовой версии мы обновляли графики.
+    `).join('') || '<div class="text-xs text-gray-400">История пуста</div>';
 };
 
 async function handleStudentSubmit(e) {
     e.preventDefault();
-    const data = Object.fromEntries(new FormData(e.target).entries());
+    const form = e.target;
+    const data = Object.fromEntries(new FormData(form).entries());
+    data.schedule_days = Array.from(form.querySelectorAll('input[name="weekdays"]:checked'))
+        .map(cb => cb.value)
+        .join(',');
+    data.is_active = form.is_active.checked ? 1 : 0;
     const action = data.id ? 'edit' : 'add';
     await API.students.action({ action, ...data });
     closeAllModals();

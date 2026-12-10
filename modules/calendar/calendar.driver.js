@@ -21,7 +21,7 @@ const calendar = google.calendar({ version: 'v3', auth });
 /**
  * Получает события календаря
  */
-async function getRecentLessons(logCallback = console.log) {
+async function getRecentLessons(logCallback = console.log, extraKeywords = []) {
     if (!auth) {
         logCallback('Ошибка: Google Auth не настроен.');
         return [];
@@ -46,10 +46,12 @@ async function getRecentLessons(logCallback = console.log) {
         const events = response.data.items || [];
         logCallback(`Найдено событий всего: ${events.length}`);
         
+        const allKeywords = [...new Set([...(config.KEYWORDS || []), ...(extraKeywords || [])])].filter(Boolean);
+
         // Фильтрация
         const relevantEvents = events.filter(event => {
             const summary = event.summary || '';
-            const isRelevant = config.KEYWORDS.some(kw => summary.toLowerCase().includes(kw.toLowerCase()));
+            const isRelevant = allKeywords.some(kw => summary.toLowerCase().includes(kw.toLowerCase()));
             if (!isRelevant) return false;
             
             const end = new Date(event.end.dateTime || event.end.date);
@@ -85,11 +87,13 @@ async function deleteEvent(eventId) {
 }
 
 function parseLessonInfo(summary) {
-    const parts = summary.split(' ');
-    const studentName = parts[0]; 
+    const cleanSummary = String(summary || '').trim();
+    const parts = cleanSummary.split(/\s+/);
+    const studentName = parts[0] || '';
     let subject = 'Математика';
-    if (summary.toLowerCase().includes('го')) subject = 'Го';
-    return { studentName, subject };
+    if (cleanSummary.toLowerCase().includes('го')) subject = 'Го';
+    const isOneTime = /(^|\s)разов\w*/i.test(cleanSummary);
+    return { studentName, subject, isOneTime };
 }
 
 async function getEventsForDate(dateObj) {

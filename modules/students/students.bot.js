@@ -6,10 +6,15 @@ const bot = new Composer();
 // Меню учеников
 bot.hears(['🎓 Ученики', '/students'], async (ctx) => {
     const students = await db.getStudents(ctx.from.id);
-    if (!students.length) return ctx.reply('Список учеников пуст.');
+    if (!students.length) return ctx.reply('Список активных учеников пуст.');
 
-    const buttons = students.map(s => [Markup.button.callback(s.name, `show_student_${s.id}`)]);
-    ctx.reply('👨‍🎓 Ваши ученики:', Markup.inlineKeyboard(buttons));
+    const buttons = students.map(s => {
+        const subLabel = s.payment_mode === 'subscription'
+            ? ` (🎟 ${s.subscription_lessons_left || 0}/${s.subscription_lessons_total || 0})`
+            : '';
+        return [Markup.button.callback(`${s.name}${subLabel}`, `show_student_${s.id}`)];
+    });
+    ctx.reply('👨‍🎓 Ваши активные ученики:', Markup.inlineKeyboard(buttons));
 });
 
 // Долги
@@ -35,8 +40,12 @@ bot.action(/^show_student_(\d+)$/, async (ctx) => {
     const s = await db.dbGet('SELECT * FROM students WHERE id = ?', [id]);
     if (!s) return ctx.answerCbQuery('Не найден');
 
+    const payInfo = s.payment_mode === 'subscription'
+        ? `🎟 Оплата: Абонемент (осталось ${s.subscription_lessons_left || 0} из ${s.subscription_lessons_total || 0} ур., ${s.subscription_price || 0} KZT)\n💵 Разовый урок: ${s.price || 4000} KZT`
+        : `💵 Оплата: Разовая (${s.price || 4000} KZT)`;
+
     await ctx.reply(
-        `👤 *${s.name}*\n📚 Предмет: ${s.subject}\n💰 Цена урока: ${s.price || 4000} KZT\n📞 Тел: ${s.phone || '-'}\n📍 Адрес: ${s.address || '-'}\n📝 Заметки: ${s.notes || '-'}`,
+        `👤 *${s.name}*${s.is_active === 0 ? ' (В архиве)' : ''}\n📚 Предмет: ${s.subject}\n${payInfo}\n📞 Тел: ${s.phone || '-'}\n📍 Адрес: ${s.address || '-'}\n📝 Заметки: ${s.notes || '-'}`,
         { parse_mode: 'Markdown' }
     );
     await ctx.answerCbQuery();
