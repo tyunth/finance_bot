@@ -729,7 +729,10 @@ function renderStudentsGrid() {
             <div class="flex gap-2 pt-1">
                 <button type="button" onclick="event.stopPropagation(); openStudentSubModal(${s.id})" class="flex-1 py-2 bg-purple-50 hover:bg-purple-100 text-purple-700 text-xs font-bold rounded-xl">💳 Абонемент</button>
                 <button type="button" onclick="event.stopPropagation(); openStudentStats(${s.id})" class="flex-1 py-2 bg-gray-50 hover:bg-gray-100 text-gray-600 text-xs font-bold rounded-xl">📊 Статистика</button>
-                ${s.is_active === 0 ? `<button type="button" onclick="event.stopPropagation(); toggleStudentArchive(${s.id}, true)" class="px-3 py-2 bg-green-50 hover:bg-green-100 text-green-700 text-xs font-bold rounded-xl" title="Вернуть в активные">♻️</button>` : ''}
+                ${s.is_active === 0
+                    ? `<button type="button" onclick="event.stopPropagation(); toggleStudentArchive(${s.id}, true)" class="px-3 py-2 bg-green-50 hover:bg-green-100 text-green-700 text-xs font-bold rounded-xl" title="Вернуть в активные">♻️</button>`
+                    : `<button type="button" onclick="event.stopPropagation(); toggleStudentArchive(${s.id}, false)" class="px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-700 text-xs font-bold rounded-xl" title="Убрать в архив">📦</button>`
+                }
             </div>
         </div>
     `}).join('');
@@ -742,6 +745,7 @@ async function loadStudents() {
 }
 
 window.toggleStudentArchive = async (id, makeActive) => {
+    if (!makeActive && !confirm('Убрать ученика в архив?')) return;
     await API.students.action({ action: 'toggle_active', id, is_active: makeActive ? 1 : 0 });
     await loadStudents();
 };
