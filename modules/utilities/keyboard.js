@@ -21,9 +21,8 @@ async function getMainMenu(userId) {
     const user = await db.getUser(userId);
     // Если юзера нет в базе (странно, но бывает), считаем что модулей нет
     const modulesStr = user ? user.modules : '';
-    const modules = modulesStr ? modulesStr.split(',') : [];
-    const isAdmin = user && user.role === 'admin';
-    const hasAccess = (mod) => isAdmin || modules.includes('all') || modules.includes(mod);
+    const modules = modulesStr ? modulesStr.split(',').map(m => m.trim()).filter(Boolean) : [];
+    const hasAccess = (mod) => modules.includes('all') || modules.includes(mod);
 
     // 2. ФИКСИРОВАННАЯ ЧАСТЬ (Твои 9 кнопок)
     const fixedRows = [

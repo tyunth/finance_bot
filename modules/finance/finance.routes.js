@@ -47,9 +47,44 @@ const safeHandler = (fn) => async (req, res, next) => {
     }
 };
 
+function getLocalDateISO() {
+    const now = new Date();
+    const y = now.getFullYear();
+    const m = String(now.getMonth() + 1).padStart(2, '0');
+    const d = String(now.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+}
+
 // --- ТРАНЗАКЦИИ ---
 router.get('/transactions', safeHandler(async (req, res) => {
-    const rows = await db.dbAll('SELECT * FROM transactions WHERE user_id = ? ORDER BY date DESC', [req.userId]);
+    const rows = await db.dbAll(`
+        SELECT t.*,
+               r.shop_name AS receipt_shop,
+               r.date AS receipt_date,
+               r.total_sum AS receipt_total,
+               CASE WHEN r.photo_file_id IS NOT NULL AND r.photo_file_id != '' THEN 1 ELSE 0 END AS has_receipt_photo
+        FROM transactions t
+        LEFT JOIN receipts r ON t.receipt_id = r.id
+        WHERE t.user_id = ?
+        ORDER BY t.date DESC, t.id DESC
+    `, [req.userId]);
+    res.json(rows);
+}));
+
+// Транзакции из будущего (например, при неверно прочитанной дате чека)
+router.get('/transactions/future', safeHandler(async (req, res) => {
+    const today = /^\d{4}-\d{2}-\d{2}$/.test(req.query.today || '') ? req.query.today : getLocalDateISO();
+    const rows = await db.dbAll(`
+        SELECT t.*,
+               r.shop_name AS receipt_shop,
+               r.date AS receipt_date,
+               r.total_sum AS receipt_total,
+               CASE WHEN r.photo_file_id IS NOT NULL AND r.photo_file_id != '' THEN 1 ELSE 0 END AS has_receipt_photo
+        FROM transactions t
+        LEFT JOIN receipts r ON t.receipt_id = r.id
+        WHERE t.user_id = ? AND substr(t.date, 1, 10) > ?
+        ORDER BY t.date ASC, t.id DESC
+    `, [req.userId, today]);
     res.json(rows);
 }));
 
@@ -149,6 +184,61 @@ router.get('/transactions/export', async (req, res) => {
     }
 });
 
+
+// --- ЧЕКИ: ИСПРАВЛЕНИЕ ДАТЫ И ПРОСМОТР ФОТО ---
+router.post('/receipts/:id/date', safeHandler(async (req, res) => {
+    const receiptId = req.params.id;
+    const { date } = req.body;
+    if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+        return res.status(400).json({ error: 'Invalid date format (expected YYYY-MM-DD)' });
+    }
+
+    const receipt = await db.dbGet('SELECT id, user_id FROM receipts WHERE id = ?', [receiptId]);
+    if (!receipt || receipt.user_id !== req.userId) {
+        return res.status(403).json({ error: 'Access Denied' });
+    }
+
+    await db.dbRun('UPDATE receipts SET date = ? WHERE id = ? AND user_id = ?', [date, receiptId, req.userId]);
+    await db.dbRun('UPDATE transactions SET date = ? WHERE receipt_id = ? AND user_id = ?', [date, receiptId, req.userId]);
+    res.json({ status: 'ok' });
+}));
+
+router.get('/receipts/:id/photo', safeHandler(async (req, res) => {
+    const receipt = await db.dbGet(
+        'SELECT id, user_id, photo_file_id FROM receipts WHERE id = ?',
+        [req.params.id]
+    );
+    if (!receipt || receipt.user_id !== req.userId) {
+        return res.status(404).json({ error: 'Receipt not found' });
+    }
+    if (!receipt.photo_file_id) {
+        return res.status(404).json({ error: 'Receipt photo not found' });
+    }
+
+    const botToken = process.env.BOT_TOKEN;
+    if (!botToken) {
+        return res.status(500).json({ error: 'BOT_TOKEN is not configured' });
+    }
+
+    const fileInfoRes = await fetch(
+        `https://api.telegram.org/bot${botToken}/getFile?file_id=${encodeURIComponent(receipt.photo_file_id)}`
+    );
+    const fileInfo = await fileInfoRes.json();
+    if (!fileInfo.ok || !fileInfo.result?.file_path) {
+        return res.status(502).json({ error: 'Failed to fetch receipt file from Telegram' });
+    }
+
+    const imgRes = await fetch(`https://api.telegram.org/file/bot${botToken}/${fileInfo.result.file_path}`);
+    if (!imgRes.ok) {
+        return res.status(502).json({ error: 'Failed to download receipt image' });
+    }
+
+    const contentType = imgRes.headers.get('content-type') || 'image/jpeg';
+    const buffer = Buffer.from(await imgRes.arrayBuffer());
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.send(buffer);
+}));
 
 // --- АНАЛИТИКА МАГАЗИНОВ ---
 router.get('/analytics/shops', safeHandler(async (req, res) => {

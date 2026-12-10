@@ -418,8 +418,8 @@ async function processEveningReminders(bot) {
     for (const user of users) {
         // 1. Проверяем права (modules string: "finance,sport")
         const modules = (user.modules || '').split(',');
-        // Если спорта нет в модулях И пользователь не админ
-        if (!modules.includes('sport') && !modules.includes('all') && user.role !== 'admin') {
+        // Если спорта нет в модулях
+        if (!modules.includes('sport') && !modules.includes('all')) {
             continue;
         }
 

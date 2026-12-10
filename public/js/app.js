@@ -2,19 +2,31 @@ import { API } from './api.js';
 import { formatCurrency, formatDateISO } from './utils.js';
 import { fetchWithAuth } from './api.js';
 
-let STATE = { categories: [], categoriesByType: { expense: [], income: [] }, transactions: [], accounts: [], charts: {}, shopping: [], words: [] };
+let STATE = {
+    categories: [],
+    categoriesByType: { expense: [], income: [] },
+    transactions: [],
+    accounts: [],
+    charts: {},
+    shopping: [],
+    words: [],
+    me: { role: 'user', modules: 'all' },
+    receiptPhotoUrls: {}
+};
 const DEFAULT_INCOME_CATEGORIES = ['Репетиторство', 'Стипендия', 'Зарплата', 'Фриланс', 'Подарок', 'Проценты', 'Кэшбэк', 'Другое'];
 let CHART_DATA = { dayOfWeekMap: [], dayOfMonthMap: [] };
 let CURRENT_TODO_FILTER = 'urgent';
 let CURRENT_FILTERED_DATA = []; // 🔥 НОВАЯ ПЕРЕМЕННАЯ (хранит результат глобального фильтра)
-const ALL_MODULES = ['finance', 'students', 'shopping', 'utilities', 'todos', 'sport', 'calendar', 'words'];
+const ALL_MODULES = ['finance', 'students', 'shopping', 'utilities', 'todos', 'sport', 'calendar', 'words', 'media'];
 
 document.addEventListener('DOMContentLoaded', async () => {
     console.log('🚀 App Started');
     setupEventListeners();
     initSnowToggle(); // Запускаем снег
     await initData();
-    switchTab('analytics');
+    const firstVisibleTab = Array.from(document.querySelectorAll('.js-tab-btn'))
+        .find(b => !b.classList.contains('hidden'))?.dataset.tab || 'analytics';
+    switchTab(firstVisibleTab);
 });
 
 function setupEventListeners() {
@@ -97,6 +109,11 @@ function setupEventListeners() {
 
     // --- ФИКС УДАЛЕНИЯ ТРАНЗАКЦИЙ ---
     document.getElementById('table-body')?.addEventListener('click', (e) => {
+        const receiptBtn = e.target.closest('.js-view-receipt');
+        if (receiptBtn) {
+            openReceiptPhotoZoom(receiptBtn.dataset.receiptId);
+            return;
+        }
         // Редактирование
         const editBtn = e.target.closest('.js-edit-tx');
         if (editBtn) {
@@ -110,6 +127,19 @@ function setupEventListeners() {
                 deleteTransaction(delBtn.dataset.id);
             }
         }
+    });
+
+    // Траты из будущего и просмотр чеков
+    document.getElementById('btn-open-future-tx')?.addEventListener('click', openFutureTransactionsModal);
+    document.getElementById('future-tx-list')?.addEventListener('click', handleFutureTxClick);
+    document.getElementById('btn-toggle-tx-receipt')?.addEventListener('click', toggleTxModalReceiptPhoto);
+    document.getElementById('tx-receipt-img')?.addEventListener('click', () => {
+        const receiptId = document.getElementById('tx-receipt-img')?.dataset.receiptId;
+        if (receiptId) openReceiptPhotoZoom(receiptId);
+    });
+    document.getElementById('btn-close-receipt-photo')?.addEventListener('click', closeReceiptPhotoZoom);
+    document.getElementById('modal-receipt-photo')?.addEventListener('click', (e) => {
+        if (e.target.id === 'modal-receipt-photo') closeReceiptPhotoZoom();
     });
 
     // Коммуналка
@@ -129,7 +159,11 @@ function setupEventListeners() {
     document.getElementById('btn-open-trash')?.addEventListener('click', openTrash);
     document.getElementById('trash-list')?.addEventListener('click', handleTrashClick);
     document.querySelectorAll('.btn-close-modal').forEach(btn => btn.addEventListener('click', closeAllModals));
-    window.onclick = (e) => { if(e.target && e.target.id && e.target.id.startsWith('modal-')) closeAllModals(); };
+    window.onclick = (e) => {
+        if (e.target && e.target.id && e.target.id.startsWith('modal-') && e.target.id !== 'modal-receipt-photo') {
+            closeAllModals();
+        }
+    };
 
     document.getElementById('todo-list')?.addEventListener('change', async (e) => {
         if (e.target.classList.contains('js-change-period')) {
@@ -161,6 +195,7 @@ async function initData() {
             console.warn('⚠️ API /users/me не найден (404) или ошибка сети. Использую стандартные права.');
             // Не выкидываем ошибку дальше, чтобы приложение загрузилось
         }
+        STATE.me = me;
         applyModules(me.modules, me.role);
         // --- ИСПРАВЛЕНИЕ КОНЕЦ ---
 
@@ -185,6 +220,7 @@ async function initData() {
         }
         STATE.transactions = txs;
         STATE.accounts = bal.accountsList;
+        updateFutureTxBadge();
 
         renderBalances(bal.balances);
         fillCategorySelects();
@@ -198,8 +234,8 @@ async function initData() {
         document.getElementById('filter-date-end').value = formatDateISO(now);
 
         // 3. Показываем интерфейс
-        document.getElementById('filter-panel').classList.remove('hidden');
         document.getElementById('loading').classList.add('hidden');
+        applyModules(me.modules, me.role);
 
         // 4. Отрисовка
         renderAnalyticsFromState(); 
@@ -246,11 +282,41 @@ function switchTab(tab) {
 }
 
 function applyModules(modules, role) {
-    const isAll = role === 'admin' || modules.includes('all');
-    ['students', 'shopping', 'utilities', 'calendar', 'words', 'admin', 'files'].forEach(mod => {
+    const modList = Array.isArray(modules)
+        ? modules
+        : String(modules || '').split(',').map(m => m.trim()).filter(Boolean);
+    const isAll = modList.includes('all');
+    const hasMod = (mod) => isAll || modList.includes(mod);
+
+    // Вкладка админки доступна по роли admin
+    const adminBtn = document.getElementById('nav-btn-admin');
+    if (adminBtn) adminBtn.classList.toggle('hidden', role !== 'admin');
+
+    // Вкладки модулей (работает и для обычных пользователей, и для админа)
+    ['students', 'shopping', 'utilities', 'calendar', 'words'].forEach(mod => {
         const btn = document.getElementById(`nav-btn-${mod}`);
-        if(isAll || modules.includes(mod)) btn?.classList.remove('hidden');
+        if (btn) btn.classList.toggle('hidden', !hasMod(mod));
     });
+
+    // Финансы (Аналитика + История + панель фильтров)
+    const hasFinance = hasMod('finance');
+    document.getElementById('nav-btn-analytics')?.classList.toggle('hidden', !hasFinance);
+    document.getElementById('nav-btn-transactions')?.classList.toggle('hidden', !hasFinance);
+    document.getElementById('filter-panel')?.classList.toggle('hidden', !hasFinance);
+
+    // Боковая панель "Дела" (todos)
+    const todosAside = document.getElementById('aside-todos');
+    if (todosAside) {
+        todosAside.style.display = hasMod('todos') ? '' : 'none';
+    }
+
+    // Если активная вкладка стала скрытой, переключаемся на первую доступную
+    const activeTabBtn = document.querySelector('.js-tab-btn.active-tab');
+    if (activeTabBtn && activeTabBtn.classList.contains('hidden')) {
+        const firstVisible = Array.from(document.querySelectorAll('.js-tab-btn'))
+            .find(b => !b.classList.contains('hidden'));
+        if (firstVisible) switchTab(firstVisible.dataset.tab);
+    }
 }
 
 // --- FINANCE ANALYTICS ---
@@ -957,11 +1023,12 @@ function initSnowToggle() {
 
 async function loadAdmin() {
     try {
-        // Загружаем юзеров и статистику параллельно
-        const [users, avgStats, allStats] = await Promise.all([
+        // Загружаем юзеров, статистику и долги параллельно
+        const [users, avgStats, allStats, adminDebts] = await Promise.all([
             API.system.getUsers(),
             API.usage.getAverageStats('', '', ''), // type, startDate, endDate
-            API.usage.getAllStats('', '', '') // type, startDate, endDate
+            API.usage.getAllStats('', '', ''), // type, startDate, endDate
+            API.system.getAdminDebts().catch(() => [])
         ]);
 
         const container = document.getElementById('admin-users-list');
@@ -991,13 +1058,42 @@ async function loadAdmin() {
             </div>
         `;
 
-        // 2. Таблица пользователей
+        // 2. Блок Долгов по оплате (удаление без отмены урока и без начисления денег)
+        const debtsHtml = `
+            <div class="bg-white p-6 rounded-3xl shadow-sm border border-gray-100 mb-8">
+                <div class="flex justify-between items-center mb-4">
+                    <div>
+                        <h2 class="text-xl font-bold text-gray-800">⚠️ Долги по оплате</h2>
+                        <p class="text-xs text-gray-400 mt-0.5">Удаление убирает запись о долге без удаления урока из календаря и без начисления оплаты</p>
+                    </div>
+                    <span class="text-xs font-bold px-2.5 py-1 rounded-lg ${adminDebts.length ? 'bg-red-50 text-red-600' : 'bg-gray-100 text-gray-500'}">${adminDebts.length}</span>
+                </div>
+                ${adminDebts.length ? `
+                    <div class="space-y-2">
+                        ${adminDebts.map(d => `
+                            <div class="flex flex-wrap justify-between items-center gap-3 p-3 bg-gray-50 rounded-xl border border-gray-100">
+                                <div>
+                                    <div class="font-bold text-gray-900 text-sm">${escapeHtml(d.student_name)} <span class="text-xs font-normal text-gray-500">(${escapeHtml(d.subject || 'Урок')})</span></div>
+                                    <div class="text-xs text-gray-400">${d.date ? new Date(d.date).toLocaleDateString() : ''}${d.first_name ? ` • ${escapeHtml(d.first_name)}` : ''}</div>
+                                </div>
+                                <div class="flex items-center gap-3">
+                                    <span class="font-bold text-red-600 text-sm">${formatCurrency(d.amount)}</span>
+                                    <button type="button" class="js-admin-del-debt px-3 py-1.5 bg-red-50 hover:bg-red-100 text-red-600 rounded-lg text-xs font-bold transition" data-id="${d.id}">🗑 Удалить</button>
+                                </div>
+                            </div>
+                        `).join('')}
+                    </div>
+                ` : '<div class="text-sm text-gray-400 py-2">Неоплаченных долгов нет</div>'}
+            </div>
+        `;
+
+        // 3. Таблица пользователей
         const usersHtml = `
             <div class="flex justify-between items-center mb-4">
                 <h2 class="text-xl font-bold">Пользователи</h2>
                 <button onclick="loadAdmin()" class="text-blue-600 hover:text-blue-800 text-sm font-bold">↻ Обновить</button>
             </div>
-            <div class="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+            <div class="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden mb-8">
                 <table class="w-full text-left text-sm text-gray-600">
                     <thead class="bg-gray-50 border-b border-gray-100">
                         <tr>
@@ -1013,7 +1109,20 @@ async function loadAdmin() {
             </div>
         `;
 
-        container.innerHTML = usersHtml + statsHtml;
+        container.innerHTML = usersHtml + debtsHtml + statsHtml;
+
+        container.querySelectorAll('.js-admin-del-debt').forEach(btn => {
+            btn.addEventListener('click', async () => {
+                if (!confirm('Удалить этот долг? Событие в календаре останется, деньги начислены не будут.')) return;
+                try {
+                    await API.system.deleteAdminDebt(btn.dataset.id);
+                    await Promise.all([loadAdmin(), loadDebts()]);
+                } catch (e) {
+                    console.error('Delete debt error:', e);
+                    alert('Ошибка удаления долга');
+                }
+            });
+        });
 
         // Обработчики фильтров статистики
         const updateStats = async () => {
@@ -1052,19 +1161,17 @@ window.saveConf = async (key) => {
 };
 
 function renderUserRow(u) {
-    const userMods = (u.modules || '').split(',');
+    const userMods = (u.modules || '').split(',').map(m => m.trim()).filter(Boolean);
 
-    // Генерируем галочки
+    // Генерируем галочки (теперь модули можно отключать в том числе и админу)
     const checkboxes = ALL_MODULES.map(mod => {
         const isChecked = userMods.includes(mod) || userMods.includes('all');
-        const isDisabled = u.role === 'admin'; 
-        
+
         return `
             <label class="inline-flex items-center mr-3 mb-1 cursor-pointer">
                 <input type="checkbox" 
                        class="form-checkbox h-4 w-4 text-blue-600 rounded border-gray-300 focus:ring-blue-500" 
                        ${isChecked ? 'checked' : ''} 
-                       ${isDisabled ? 'disabled' : ''}
                        onchange="toggleUserModule(${u.telegram_id}, '${mod}', this.checked)">
                 <span class="ml-1.5 text-xs text-gray-700 capitalize">${mod}</span>
             </label>
@@ -1074,7 +1181,7 @@ function renderUserRow(u) {
     return `
         <tr class="hover:bg-gray-50 transition">
             <td class="py-3 px-4">
-                <div class="font-bold text-gray-900">${u.first_name || 'Без имени'}</div>
+                <div class="font-bold text-gray-900">${escapeHtml(u.first_name || 'Без имени')}</div>
                 <div class="text-xs text-gray-400">TG: ${u.telegram_id}</div>
             </td>
             <td class="py-3 px-4">
@@ -1084,10 +1191,7 @@ function renderUserRow(u) {
             </td>
             <td class="py-3 px-4">
                 <div class="flex flex-wrap max-w-md">
-                    ${u.role === 'admin' 
-                        ? '<span class="text-xs font-bold text-green-600 bg-green-50 px-2 py-1 rounded">Все модули (Admin)</span>' 
-                        : checkboxes
-                    }
+                    ${checkboxes}
                 </div>
             </td>
         </tr>
@@ -1101,7 +1205,10 @@ window.toggleUserModule = async (tgId, moduleName, isChecked) => {
         const user = users.find(u => u.telegram_id === tgId);
         if (!user) return;
 
-        let currentModules = (user.modules || '').split(',').filter(m => m && m.trim() !== '');
+        let currentModules = (user.modules || '').split(',').map(m => m.trim()).filter(Boolean);
+        if (currentModules.includes('all')) {
+            currentModules = [...ALL_MODULES];
+        }
 
         if (isChecked) {
             if (!currentModules.includes(moduleName)) currentModules.push(moduleName);
@@ -1109,8 +1216,15 @@ window.toggleUserModule = async (tgId, moduleName, isChecked) => {
             currentModules = currentModules.filter(m => m !== moduleName);
         }
 
-        await API.system.updateModules(tgId, currentModules.join(','));
-        // Можно не перезагружать, галочка уже переключилась
+        const updatedStr = currentModules.join(',');
+        await API.system.updateModules(tgId, updatedStr);
+
+        // Если меняли права текущему пользователю — сразу обновляем интерфейс
+        const myTgId = STATE.me?.telegram_id || API.getUserId();
+        if (tgId === myTgId) {
+            STATE.me.modules = updatedStr;
+            applyModules(updatedStr, STATE.me.role);
+        }
     } catch (e) {
         console.error(e);
         alert('Ошибка обновления прав');
@@ -1137,6 +1251,29 @@ function renderBalances(balances) {
     `).join('');
 }
 
+function escapeHtml(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function getCategoriesForType(type) {
+    if (type === 'income') {
+        return STATE.categoriesByType.income?.length
+            ? STATE.categoriesByType.income
+            : DEFAULT_INCOME_CATEGORIES;
+    }
+    if (type === 'expense') {
+        return STATE.categoriesByType.expense?.length
+            ? STATE.categoriesByType.expense
+            : STATE.categories;
+    }
+    return STATE.categories;
+}
+
 // Обновленная функция для заполнения селекта категорий с учетом типа транзакции
 function fillCategorySelects(type = null) {
     // Если тип не указан, обновляем список категорий для глобального фильтра
@@ -1145,7 +1282,7 @@ function fillCategorySelects(type = null) {
         if (filterSelect) {
             const txCats = STATE.transactions.map(t => t.category).filter(Boolean);
             const allFilterCats = [...new Set([...STATE.categories, ...txCats])].sort();
-            const opts = allFilterCats.map(c => `<option value="${c}">${c}</option>`).join('');
+            const opts = allFilterCats.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
             filterSelect.innerHTML = '<option value="ALL">Все категории</option>' + opts;
         }
     }
@@ -1153,17 +1290,8 @@ function fillCategorySelects(type = null) {
     // Для модального окна редактирования/добавления транзакции
     const categorySelect = document.querySelector('#form-tx select[name="category"]');
     if (categorySelect) {
-        let categories = STATE.categories;
-        if (type === 'income') {
-            categories = STATE.categoriesByType.income?.length
-                ? STATE.categoriesByType.income
-                : DEFAULT_INCOME_CATEGORIES;
-        } else if (type === 'expense') {
-            categories = STATE.categoriesByType.expense?.length
-                ? STATE.categoriesByType.expense
-                : STATE.categories;
-        }
-        categorySelect.innerHTML = categories.map(c => `<option value="${c}">${c}</option>`).join('');
+        const categories = getCategoriesForType(type);
+        categorySelect.innerHTML = categories.map(c => `<option value="${escapeHtml(c)}">${escapeHtml(c)}</option>`).join('');
     }
 }
 
@@ -1171,11 +1299,14 @@ function renderTable(data) {
     document.getElementById('table-body').innerHTML = data.slice(0, 100).map(t => `
         <tr class="border-b hover:bg-gray-50">
             <td class="p-3 text-sm whitespace-nowrap">${new Date(t.date).toLocaleDateString()}</td>
-            <td class="p-3 text-sm font-bold text-gray-800">${t.category}</td>
+            <td class="p-3 text-sm font-bold text-gray-800">
+                ${escapeHtml(t.category)}
+                ${t.receipt_id && t.has_receipt_photo ? `<button type="button" class="js-view-receipt ml-1 text-blue-500 hover:text-blue-700" data-receipt-id="${t.receipt_id}" title="Фото чека">🧾</button>` : ''}
+            </td>
             
-            <td class="p-3 text-xs text-blue-600 font-medium">${t.tag || '-'}</td>
+            <td class="p-3 text-xs text-blue-600 font-medium">${escapeHtml(t.tag || '-')}</td>
             
-            <td class="p-3 text-xs text-gray-500 max-w-[150px] truncate">${t.comment || ''}</td>
+            <td class="p-3 text-xs text-gray-500 max-w-[150px] truncate">${escapeHtml(t.comment || '')}</td>
             <td class="p-3 text-sm font-bold text-right ${t.type==='income'?'text-green-600':(t.type==='expense'?'text-red-600':'text-gray-600')}">
                 ${formatCurrency(t.amount)}
             </td>
@@ -1192,7 +1323,22 @@ function renderTable(data) {
 function openTxModal(tx = null) {
     const modal = document.getElementById('modal-tx');
     const form = document.getElementById('form-tx');
+    const receiptBox = document.getElementById('tx-receipt-preview');
+    const imgWrap = document.getElementById('tx-receipt-img-wrap');
+    const imgEl = document.getElementById('tx-receipt-img');
+    const errEl = document.getElementById('tx-receipt-error');
+    const toggleBtn = document.getElementById('btn-toggle-tx-receipt');
+
     form.reset();
+    if (receiptBox) receiptBox.classList.add('hidden');
+    if (imgWrap) imgWrap.classList.add('hidden');
+    if (errEl) errEl.classList.add('hidden');
+    if (imgEl) {
+        imgEl.removeAttribute('src');
+        imgEl.dataset.receiptId = '';
+    }
+    if (toggleBtn) toggleBtn.textContent = 'Показать фото';
+
     if(tx) {
         form.id.value = tx.id;
         form.date.value = tx.date.split('T')[0];
@@ -1209,6 +1355,15 @@ function openTxModal(tx = null) {
         form.category.value = tx.category;
         form.tag.value = tx.tag || '';
         form.comment.value = tx.comment || '';
+
+        if (tx.receipt_id && tx.has_receipt_photo && receiptBox) {
+            receiptBox.classList.remove('hidden');
+            const metaParts = [`🧾 Чек #${tx.receipt_id}`];
+            if (tx.receipt_shop) metaParts.push(tx.receipt_shop);
+            if (tx.receipt_date) metaParts.push(tx.receipt_date);
+            document.getElementById('tx-receipt-meta').textContent = metaParts.join(' • ');
+            if (imgEl) imgEl.dataset.receiptId = tx.receipt_id;
+        }
     } else {
         form.id.value = '';
         form.date.value = formatDateISO(new Date());
@@ -1217,6 +1372,263 @@ function openTxModal(tx = null) {
     }
     modal.classList.remove('hidden');
     modal.classList.add('flex');
+}
+
+// --- ТРАТЫ ИЗ БУДУЩЕГО И ФОТО ЧЕКОВ ---
+function updateFutureTxBadge() {
+    const today = formatDateISO(new Date());
+    const count = STATE.transactions.filter(t => String(t.date || '').slice(0, 10) > today).length;
+    const badge = document.getElementById('future-tx-count');
+    const btn = document.getElementById('btn-open-future-tx');
+    if (badge) {
+        badge.textContent = count;
+        badge.className = count > 0
+            ? 'bg-amber-500 text-white px-1.5 py-0.5 rounded-md text-[11px] font-extrabold'
+            : 'bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded-md text-[11px]';
+    }
+    if (btn) {
+        btn.className = count > 0
+            ? 'h-[42px] px-4 bg-amber-50 border border-amber-200 text-amber-800 hover:bg-amber-100 rounded-xl text-xs font-bold flex items-center gap-1.5 transition'
+            : 'h-[42px] px-4 bg-white border border-gray-200 text-gray-600 hover:text-amber-600 rounded-xl text-xs font-bold flex items-center gap-1.5 transition';
+    }
+}
+
+async function getReceiptPhotoUrl(receiptId) {
+    if (STATE.receiptPhotoUrls[receiptId]) return STATE.receiptPhotoUrls[receiptId];
+    const blob = await API.finance.getReceiptPhotoBlob(receiptId);
+    const url = URL.createObjectURL(blob);
+    STATE.receiptPhotoUrls[receiptId] = url;
+    return url;
+}
+
+async function loadReceiptImageInto(imgEl, errorEl, receiptId) {
+    if (!imgEl || !receiptId) return;
+    try {
+        if (errorEl) errorEl.classList.add('hidden');
+        imgEl.classList.remove('hidden');
+        imgEl.src = await getReceiptPhotoUrl(receiptId);
+    } catch (e) {
+        console.error('Receipt photo load error:', e);
+        imgEl.classList.add('hidden');
+        if (errorEl) errorEl.classList.remove('hidden');
+    }
+}
+
+async function toggleTxModalReceiptPhoto() {
+    const imgWrap = document.getElementById('tx-receipt-img-wrap');
+    const imgEl = document.getElementById('tx-receipt-img');
+    const errEl = document.getElementById('tx-receipt-error');
+    const btn = document.getElementById('btn-toggle-tx-receipt');
+    if (!imgWrap || !imgEl) return;
+
+    const isHidden = imgWrap.classList.contains('hidden');
+    if (isHidden) {
+        imgWrap.classList.remove('hidden');
+        btn.textContent = 'Скрыть фото';
+        if (!imgEl.getAttribute('src') && imgEl.dataset.receiptId) {
+            await loadReceiptImageInto(imgEl, errEl, imgEl.dataset.receiptId);
+        }
+    } else {
+        imgWrap.classList.add('hidden');
+        btn.textContent = 'Показать фото';
+    }
+}
+
+async function openReceiptPhotoZoom(receiptId) {
+    const modal = document.getElementById('modal-receipt-photo');
+    const img = document.getElementById('receipt-photo-full');
+    if (!modal || !img || !receiptId) return;
+    try {
+        img.src = await getReceiptPhotoUrl(receiptId);
+        modal.classList.remove('hidden');
+        modal.classList.add('flex');
+    } catch (e) {
+        console.error(e);
+        alert('Не удалось загрузить фото чека');
+    }
+}
+
+function closeReceiptPhotoZoom() {
+    const modal = document.getElementById('modal-receipt-photo');
+    if (!modal) return;
+    modal.classList.add('hidden');
+    modal.classList.remove('flex');
+}
+
+async function openFutureTransactionsModal() {
+    const modal = document.getElementById('modal-future-tx');
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+    await loadFutureTransactions();
+}
+
+function renderFutureTxRow(t) {
+    const cats = getCategoriesForType(t.type);
+    const hasCat = cats.includes(t.category);
+    const catOptions = [
+        ...(hasCat || !t.category ? [] : [t.category]),
+        ...cats
+    ].map(c => `<option value="${escapeHtml(c)}" ${c === t.category ? 'selected' : ''}>${escapeHtml(c)}</option>`).join('');
+
+    const dateVal = String(t.date || '').slice(0, 10);
+    return `
+        <div class="p-3 bg-gray-50 rounded-xl border border-gray-200 space-y-2" data-future-tx-row="${t.id}" data-type="${escapeHtml(t.type)}" data-tag="${escapeHtml(t.tag || '')}">
+            <div class="grid grid-cols-1 md:grid-cols-12 gap-2 items-center">
+                <input type="date" class="js-ftx-date md:col-span-3 border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-bold bg-white" value="${escapeHtml(dateVal)}">
+                <select class="js-ftx-category md:col-span-3 border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-bold bg-white">${catOptions}</select>
+                <input type="number" step="0.01" class="js-ftx-amount md:col-span-2 border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs font-bold bg-white" value="${t.amount}">
+                <input type="text" class="js-ftx-comment md:col-span-4 border border-gray-200 rounded-lg px-2.5 py-1.5 text-xs bg-white" value="${escapeHtml(t.comment || '')}" placeholder="Комментарий">
+            </div>
+            <div class="flex justify-between items-center gap-2">
+                <span class="text-[11px] font-bold ${t.type === 'income' ? 'text-green-600' : 'text-red-500'}">
+                    #${t.id} • ${t.type === 'income' ? 'Доход' : (t.type === 'transfer' ? 'Перевод' : 'Расход')} • Тег: ${escapeHtml(t.tag || '-')}
+                </span>
+                <div class="flex gap-2">
+                    <button type="button" class="js-future-save-tx px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold" data-id="${t.id}">Сохранить</button>
+                    <button type="button" class="js-future-del-tx px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-600 rounded-lg text-xs font-bold" data-id="${t.id}">Удалить</button>
+                </div>
+            </div>
+        </div>
+    `;
+}
+
+async function loadFutureTransactions() {
+    const container = document.getElementById('future-tx-list');
+    if (!container) return;
+    container.innerHTML = '<div class="text-center py-8 text-gray-400 text-sm">Загрузка...</div>';
+
+    try {
+        const today = formatDateISO(new Date());
+        const items = await API.finance.getFutureTransactions(today);
+
+        if (!items.length) {
+            container.innerHTML = '<div class="text-center py-10 text-gray-400 font-medium">🎉 Траты из будущего отсутствуют</div>';
+            return;
+        }
+
+        const groups = new Map();
+        items.forEach(t => {
+            const key = t.receipt_id ? `receipt_${t.receipt_id}` : 'standalone';
+            if (!groups.has(key)) groups.set(key, []);
+            groups.get(key).push(t);
+        });
+
+        const htmlParts = [];
+        for (const [key, list] of groups.entries()) {
+            if (key.startsWith('receipt_')) {
+                const first = list[0];
+                const receiptId = first.receipt_id;
+                const receiptDateVal = String(first.receipt_date || first.date || today).slice(0, 10);
+                htmlParts.push(`
+                    <div class="border border-amber-200 bg-amber-50/40 rounded-2xl p-4 space-y-4" data-receipt-group="${receiptId}">
+                        <div class="flex flex-wrap justify-between items-center gap-3 pb-3 border-b border-amber-100">
+                            <div>
+                                <div class="font-bold text-gray-900">🧾 Чек #${receiptId} ${first.receipt_shop ? `— ${escapeHtml(first.receipt_shop)}` : ''}</div>
+                                <div class="text-xs text-gray-500">Дата в чеке: <b>${escapeHtml(receiptDateVal)}</b>${first.receipt_total ? ` • Итого: <b>${formatCurrency(first.receipt_total)}</b>` : ''} • Позиций из будущего: ${list.length}</div>
+                            </div>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <input type="date" class="js-receipt-bulk-date border border-amber-200 bg-white rounded-xl px-3 py-1.5 text-xs font-bold" value="${escapeHtml(today)}">
+                                <button type="button" class="js-future-fix-receipt-date px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold" data-receipt-id="${receiptId}">Применить дату ко всему чеку</button>
+                            </div>
+                        </div>
+                        <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                            <div class="lg:col-span-4 bg-white border border-gray-200 rounded-2xl p-2 flex flex-col items-center justify-center min-h-[200px]">
+                                ${first.has_receipt_photo ? `
+                                    <img class="js-future-receipt-img js-receipt-zoom w-full max-h-96 object-contain rounded-xl cursor-zoom-in" data-receipt-id="${receiptId}" alt="Фото чека #${receiptId}">
+                                    <div class="js-future-receipt-err hidden text-xs text-red-500 py-4 text-center">Не удалось загрузить фото чека</div>
+                                    <span class="text-[11px] text-gray-400 mt-1">Нажмите на фото, чтобы увеличить</span>
+                                ` : '<div class="text-xs text-gray-400 py-8 text-center">Фото чека не сохранено</div>'}
+                            </div>
+                            <div class="lg:col-span-8 space-y-2">
+                                ${list.map(renderFutureTxRow).join('')}
+                            </div>
+                        </div>
+                    </div>
+                `);
+            } else {
+                htmlParts.push(`
+                    <div class="border border-gray-200 bg-white rounded-2xl p-4 space-y-3">
+                        <div class="font-bold text-gray-800">📌 Отдельные операции без чека (${list.length})</div>
+                        <div class="space-y-2">
+                            ${list.map(renderFutureTxRow).join('')}
+                        </div>
+                    </div>
+                `);
+            }
+        }
+
+        container.innerHTML = htmlParts.join('');
+
+        // Асинхронно подгружаем фото чеков через авторизованный fetch
+        container.querySelectorAll('.js-future-receipt-img').forEach(img => {
+            const group = img.closest('[data-receipt-group]');
+            const errEl = group?.querySelector('.js-future-receipt-err');
+            loadReceiptImageInto(img, errEl, img.dataset.receiptId);
+        });
+    } catch (e) {
+        console.error('Load future tx error:', e);
+        container.innerHTML = '<div class="text-center py-8 text-red-500 text-sm">Ошибка загрузки данных</div>';
+    }
+}
+
+async function handleFutureTxClick(e) {
+    const zoomImg = e.target.closest('.js-receipt-zoom');
+    if (zoomImg && zoomImg.dataset.receiptId) {
+        openReceiptPhotoZoom(zoomImg.dataset.receiptId);
+        return;
+    }
+
+    const fixBtn = e.target.closest('.js-future-fix-receipt-date');
+    if (fixBtn) {
+        const receiptId = fixBtn.dataset.receiptId;
+        const group = fixBtn.closest('[data-receipt-group]');
+        const newDate = group?.querySelector('.js-receipt-bulk-date')?.value;
+        if (!newDate) return alert('Укажите дату');
+        try {
+            await API.finance.updateReceiptDate(receiptId, newDate);
+            await Promise.all([loadFutureTransactions(), initData()]);
+        } catch (err) {
+            console.error(err);
+            alert('Ошибка обновления даты чека');
+        }
+        return;
+    }
+
+    const saveBtn = e.target.closest('.js-future-save-tx');
+    if (saveBtn) {
+        const id = saveBtn.dataset.id;
+        const row = saveBtn.closest('[data-future-tx-row]');
+        if (!row) return;
+        const payload = {
+            id,
+            type: row.dataset.type,
+            tag: row.dataset.tag,
+            date: row.querySelector('.js-ftx-date').value,
+            category: row.querySelector('.js-ftx-category').value,
+            amount: row.querySelector('.js-ftx-amount').value,
+            comment: row.querySelector('.js-ftx-comment').value
+        };
+        try {
+            await API.finance.editTransaction(payload);
+            await Promise.all([loadFutureTransactions(), initData()]);
+        } catch (err) {
+            console.error(err);
+            alert('Ошибка сохранения записи');
+        }
+        return;
+    }
+
+    const delBtn = e.target.closest('.js-future-del-tx');
+    if (delBtn) {
+        if (!confirm('Удалить эту запись?')) return;
+        try {
+            await API.finance.deleteTransaction(delBtn.dataset.id);
+            await Promise.all([loadFutureTransactions(), initData()]);
+        } catch (err) {
+            console.error(err);
+            alert('Ошибка удаления записи');
+        }
+    }
 }
 
 async function handleTxSubmit(e) {

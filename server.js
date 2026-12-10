@@ -73,6 +73,8 @@ app.use('/', filesRoutes);     // Файлы под /budzet/files
 app.use('/', systemRoutes);
 
 // Дополнительно под /budzet для совместимости с /budzet интерфейсом
+app.use('/budzet', financeRoutes);
+app.use('/budzet', studentRoutes);
 app.use('/budzet', systemRoutes);
 app.use('/budzet', filesRoutes);
 

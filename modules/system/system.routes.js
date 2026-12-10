@@ -71,9 +71,48 @@ router.post('/admin/users/modules', async (req, res) => {
 // Получить текущего юзера (для initData)
 router.get('/users/me', async (req, res) => {
     try {
-        const user = await db.getUser(req.userId);
+        const user = await db.dbGet(
+            'SELECT id, telegram_id, username, first_name, role, modules FROM users WHERE id = ? OR telegram_id = ?',
+            [req.userId, req.userId]
+        );
         res.json(user || { role: 'guest', modules: '' });
     } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// Получить список непогашенных долгов (для админки)
+router.get('/admin/debts', async (req, res) => {
+    try {
+        if (req.userId !== config.ADMIN_ID && req.user?.role !== 'admin') {
+            return res.status(403).json({ error: 'Access denied' });
+        }
+        const debts = await db.dbAll(`
+            SELECT d.*, u.first_name, u.username
+            FROM debts d
+            LEFT JOIN users u ON d.user_id = u.telegram_id
+            WHERE d.is_paid = 0
+            ORDER BY d.date DESC, d.id DESC
+        `);
+        res.json(debts);
+    } catch (e) {
+        console.error(e);
+        res.status(500).json({ error: e.message });
+    }
+});
+
+// Удалить долг из админки (без удаления события из календаря и без начисления денег)
+router.post('/admin/debts/delete', async (req, res) => {
+    try {
+        if (req.userId !== config.ADMIN_ID && req.user?.role !== 'admin') {
+            return res.status(403).json({ error: 'Access denied' });
+        }
+        const { id } = req.body;
+        if (!id) return res.status(400).json({ error: 'Missing debt id' });
+        await db.dbRun('DELETE FROM debts WHERE id = ?', [id]);
+        res.json({ success: true });
+    } catch (e) {
+        console.error(e);
+        res.status(500).json({ error: e.message });
+    }
 });
 
 // GET /settings - получить все

@@ -25,8 +25,8 @@
             </div>
             
             <nav id="nav-tabs" class="flex flex-wrap justify-center gap-2 p-1.5 bg-white border border-gray-200 rounded-2xl shadow-sm">
-                <button data-tab="analytics" class="js-tab-btn px-6 py-2.5 rounded-xl text-base font-bold text-gray-500 hover:text-gray-700 transition active-tab border border-transparent">Аналитика</button>
-                <button data-tab="transactions" class="js-tab-btn px-6 py-2.5 rounded-xl text-base font-bold text-gray-500 hover:text-gray-700 transition border border-transparent">История</button>
+                <button data-tab="analytics" id="nav-btn-analytics" class="js-tab-btn px-6 py-2.5 rounded-xl text-base font-bold text-gray-500 hover:text-gray-700 transition active-tab border border-transparent">Аналитика</button>
+                <button data-tab="transactions" id="nav-btn-transactions" class="js-tab-btn px-6 py-2.5 rounded-xl text-base font-bold text-gray-500 hover:text-gray-700 transition border border-transparent">История</button>
                 <button data-tab="students" id="nav-btn-students" class="js-tab-btn px-6 py-2.5 rounded-xl text-base font-bold text-gray-500 hover:text-gray-700 transition border border-transparent hidden">Ученики</button>
                 <button data-tab="calendar" id="nav-btn-calendar" class="js-tab-btn px-6 py-2.5 rounded-xl text-base font-bold text-gray-500 hover:text-gray-700 transition border border-transparent hidden">Календарь</button>
                 <button data-tab="shopping" id="nav-btn-shopping" class="js-tab-btn px-6 py-2.5 rounded-xl text-base font-bold text-gray-500 hover:text-gray-700 transition border border-transparent hidden">Покупки</button>
@@ -73,7 +73,8 @@
                         <button id="btn-reset-filter" class="h-[42px] px-3 bg-red-50 text-red-500 border border-red-100 rounded-xl font-bold text-xs hover:bg-red-100">Сброс</button>
                     </div>
 
-                    <div class="flex gap-2">
+                    <div class="flex flex-wrap gap-2">
+                         <button id="btn-open-future-tx" class="h-[42px] px-4 bg-white border border-gray-200 text-gray-600 hover:text-amber-600 rounded-xl text-xs font-bold flex items-center gap-1.5">⏳ Будущие <span id="future-tx-count" class="bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded-md text-[11px]">0</span></button>
                          <button id="btn-open-trash" class="h-[42px] px-4 bg-white border border-gray-200 text-gray-600 hover:text-blue-600 rounded-xl text-xs font-bold">🗑 Корзина</button>
                          <button id="snow-toggle-btn" class="h-[42px] w-[130px] bg-white border border-gray-200 text-gray-400 rounded-xl text-xs font-bold">❄️ Снег</button>
                     </div>
@@ -375,7 +376,7 @@
 
             </main>
 
-            <aside class="xl:col-span-1 hidden xl:block sticky top-6">
+            <aside id="aside-todos" class="xl:col-span-1 hidden xl:block sticky top-6">
                 <div class="bg-white rounded-3xl shadow-lg border border-gray-100 h-[calc(100vh-5rem)] flex flex-col">
                     <div class="p-5 border-b border-gray-100 bg-gray-50/50 flex justify-between items-center">
                         <h3 class="font-bold text-gray-800">Дела</h3>
@@ -400,7 +401,7 @@
     </div>
 
     <div id="modal-tx" class="fixed inset-0 bg-gray-900/50 hidden items-center justify-center z-50 backdrop-blur-sm">
-        <div class="bg-white p-8 rounded-[2rem] shadow-2xl w-full max-w-lg">
+        <div class="bg-white p-8 rounded-[2rem] shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
             <h2 class="text-2xl font-bold mb-6">Запись</h2>
             <form id="form-tx" class="space-y-4">
                 <input type="hidden" name="id">
@@ -412,6 +413,16 @@
                 <select name="category" class="border rounded-xl p-3 w-full" required></select>
                 <input type="text" name="tag" placeholder="Тег" class="border rounded-xl p-3 w-full">
                 <textarea name="comment" placeholder="Комментарий" class="border rounded-xl p-3 w-full"></textarea>
+                <div id="tx-receipt-preview" class="hidden border border-gray-200 rounded-2xl p-3 bg-gray-50 space-y-2">
+                    <div class="flex justify-between items-center">
+                        <span id="tx-receipt-meta" class="text-xs font-bold text-gray-600">🧾 Фото чека</span>
+                        <button type="button" id="btn-toggle-tx-receipt" class="text-xs font-bold text-blue-600 hover:text-blue-800">Показать фото</button>
+                    </div>
+                    <div id="tx-receipt-img-wrap" class="hidden">
+                        <img id="tx-receipt-img" alt="Фото чека" class="w-full max-h-72 object-contain rounded-xl bg-white border border-gray-200 cursor-zoom-in">
+                        <div id="tx-receipt-error" class="hidden text-xs text-red-500 py-2 text-center">Не удалось загрузить фото чека</div>
+                    </div>
+                </div>
                 <div class="flex justify-end gap-4 pt-4">
                     <button type="button" class="btn-close-modal px-6 py-2 bg-gray-100 rounded-xl font-bold">Отмена</button>
                     <button type="submit" class="px-8 py-2 bg-blue-600 text-white rounded-xl font-bold">Сохранить</button>
@@ -526,6 +537,29 @@
                     <button type="submit" class="px-6 py-2 bg-blue-600 text-white rounded-xl font-bold hover:bg-blue-700">Сохранить</button>
                 </div>
             </form>
+        </div>
+    </div>
+
+    <div id="modal-future-tx" class="fixed inset-0 bg-gray-900/50 hidden items-center justify-center z-50 backdrop-blur-sm p-4">
+        <div class="bg-white p-6 rounded-[2rem] shadow-2xl w-full max-w-6xl max-h-[90vh] flex flex-col">
+            <div class="flex justify-between items-start gap-4 mb-4">
+                <div>
+                    <h2 class="text-2xl font-bold text-gray-900">⏳ Траты из будущего</h2>
+                    <p class="text-xs text-gray-500 mt-1">Операции с датой позже сегодняшней — обычно появляются, если чек распознался с неверной датой или суммами.</p>
+                </div>
+                <button class="btn-close-modal text-3xl text-gray-400 hover:text-gray-600 leading-none">&times;</button>
+            </div>
+            <div id="future-tx-list" class="flex-1 overflow-y-auto space-y-6 pr-1"></div>
+            <div class="flex justify-end pt-4 border-t border-gray-100 mt-4">
+                <button class="btn-close-modal px-6 py-2 bg-gray-100 rounded-xl font-bold text-gray-600 hover:bg-gray-200">Закрыть</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="modal-receipt-photo" class="fixed inset-0 bg-gray-900/80 hidden items-center justify-center z-[60] backdrop-blur-sm p-4">
+        <div class="relative max-w-4xl max-h-[92vh] w-full flex flex-col items-center">
+            <button type="button" id="btn-close-receipt-photo" class="self-end mb-2 px-4 py-1.5 bg-white/90 hover:bg-white text-gray-800 rounded-xl font-bold text-sm shadow">✕ Закрыть</button>
+            <img id="receipt-photo-full" alt="Чек" class="max-h-[84vh] max-w-full object-contain rounded-2xl shadow-2xl bg-white">
         </div>
     </div>
 

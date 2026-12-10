@@ -68,8 +68,8 @@ async function processEveningVideoReminders(bot) {
     for (const user of users) {
         // 1. Проверяем права (modules string: "finance,sport,media" или "all")
         const modules = (user.modules || '').split(',');
-        // Если медиа нет в модулях И пользователь не админ
-        if (!modules.includes('media') && !modules.includes('all') && user.role !== 'admin') {
+        // Если медиа нет в модулях
+        if (!modules.includes('media') && !modules.includes('all')) {
             continue;
         }
 
@@ -92,8 +92,8 @@ async function processAutomaticBlackVideoUpload(bot) {
     for (const user of users) {
         // 1. Проверяем права (modules string: "finance,sport,media" или "all")
         const modules = (user.modules || '').split(',');
-        // Если медиа нет в модулях И пользователь не админ
-        if (!modules.includes('media') && !modules.includes('all') && user.role !== 'admin') {
+        // Если медиа нет в модулях
+        if (!modules.includes('media') && !modules.includes('all')) {
             continue;
         }
 

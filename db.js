@@ -248,6 +248,15 @@ function initializeTables() {
                 });
             });
         });
+
+        // Одноразовая миграция: раньше админ всегда имел доступ ко всем модулям,
+        // поэтому переносим дефолтное 'finance' -> 'all', чтобы далее модули можно было отключать вручную
+        db.get("SELECT value FROM settings WHERE key = 'admin_modules_editable_v1'", (err, row) => {
+            if (err || row) return;
+            db.run("UPDATE users SET modules = 'all' WHERE role = 'admin' AND (modules IS NULL OR modules = '' OR modules = 'finance')", () => {
+                db.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('admin_modules_editable_v1', '1')");
+            });
+        });
     
 }
 
@@ -834,14 +843,11 @@ function updateUserModules(telegramId, modules) {
 async function getUserModules(telegramId) {
     const user = await dbGet('SELECT modules, role FROM users WHERE telegram_id = ?', [telegramId]);
     if (!user) return ['finance']; // По умолчанию только финансы
-    
-    // Если админ - ему можно всё (или можно настроить 'all')
-    if (user.role === 'admin') return ['all'];
-    
+
     // Если поле пустое, даем базовый доступ
     if (!user.modules) return ['finance'];
-    
-    return user.modules.split(',');
+
+    return user.modules.split(',').map(m => m.trim()).filter(Boolean);
 }
 
 

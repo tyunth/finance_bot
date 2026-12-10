@@ -62,17 +62,26 @@ export const API = {
     
     finance: {
         getTransactions: () => request('/transactions'),
+        getFutureTransactions: (today) => request(`/transactions/future?today=${encodeURIComponent(today)}`),
         getBalances: () => request('/balances'),
         getCategories: () => request('/categories'),
         addTransaction: (data) => request('/transactions/add', 'POST', data),
-        editTransaction: (data) => request('/transactions/edit', 'POST', data)
+        editTransaction: (data) => request('/transactions/edit', 'POST', data),
+        deleteTransaction: (id) => request('/transactions/delete', 'POST', { id }),
+        updateReceiptDate: (receiptId, date) => request(`/receipts/${receiptId}/date`, 'POST', { date }),
+        getReceiptPhotoBlob: async (receiptId) => {
+            const res = await fetchWithAuth(`${BASE_URL}/receipts/${receiptId}/photo`);
+            if (!res.ok) throw new Error(`Photo error: ${res.status}`);
+            return await res.blob();
+        }
     },
     students: {
         getAll: () => request('/students'),
         getStats: (id) => request(`/students/stats?id=${id}`),
         action: (data) => request('/students/action', 'POST', data),
         getDebts: () => request('/debts'),
-        payDebt: (id) => request('/debts/pay', 'POST', { id })
+        payDebt: (id) => request('/debts/pay', 'POST', { id }),
+        deleteDebt: (id) => request('/debts/delete', 'POST', { id })
     },
     shopping: {
         getAll: () => request('/shopping'),
@@ -99,6 +108,8 @@ export const API = {
         getKPI: (month) => request(`/stats/kpi?month=${month}`),
         getUsers: () => request('/admin/users'),
         updateModules: (telegramId, modules) => request('/admin/users/modules', 'POST', { telegramId, modules }),
+        getAdminDebts: () => request('/admin/debts'),
+        deleteAdminDebt: (id) => request('/admin/debts/delete', 'POST', { id }),
         getMe: () => request('/users/me'),
         getSettings: () => request('/settings'),
         saveSetting: (key, value) => request('/settings', 'POST', { key, value })

@@ -66,4 +66,12 @@ router.post('/debts/pay', async (req, res) => {
     } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
+router.post('/debts/delete', async (req, res) => {
+    try {
+        const { id } = req.body;
+        await db.dbRun('DELETE FROM debts WHERE id = ? AND user_id = ?', [id, req.userId]);
+        res.json({ success: true });
+    } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
 module.exports = router;
