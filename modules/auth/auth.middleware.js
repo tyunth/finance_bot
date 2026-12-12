@@ -3,14 +3,13 @@ const db = require('../../db');
 
 // Используем тот же секрет, что и в auth.routes.js
 const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-key-change-it';
+const telegramIdCache = new Map();
 
-module.exports = (req, res, next) => {
+module.exports = async (req, res, next) => {
     // 1. Ищем токен: сначала в Куках, потом в Заголовке (на всякий случай)
     const token = req.cookies.token || (req.headers.authorization && req.headers.authorization.split(' ')[1]);
 
     if (!token) {
-        // Если токена нет совсем - ошибка 401
-        // console.log('🔒 AuthMiddleware: Token not found');
         return res.status(401).json({ error: 'Unauthorized: No token provided' });
     }
 
@@ -18,26 +17,29 @@ module.exports = (req, res, next) => {
         // 2. Проверяем токен
         const decoded = jwt.verify(token, JWT_SECRET);
 
-        // 3. Сохраняем данные пользователя в запрос
+        // 3. Сохраняем данные пользователя и сразу резолвим telegram_id (с кешем)
         req.user = decoded;
-        req.userId = decoded.id;
+        let effectiveId = telegramIdCache.get(decoded.id);
+        if (!effectiveId) {
+            try {
+                const userRecord = await db.dbGet('SELECT telegram_id FROM users WHERE id = ?', [decoded.id]);
+                effectiveId = (userRecord && userRecord.telegram_id) ? userRecord.telegram_id : decoded.id;
+                telegramIdCache.set(decoded.id, effectiveId);
+            } catch (dbErr) {
+                effectiveId = decoded.id;
+            }
+        }
+        req.userId = effectiveId;
+        req.userIdResolved = true;
 
         // 4. Логирование использования (асинхронно, не блокируем запрос)
-        const logUsage = async () => {
-            try {
-                const functionName = req.path;
-                await db.incrementUsageCounter(req.userId, functionName, 'web');
-            } catch (e) {
-                console.error('Error logging usage:', e);
-            }
-        };
-        logUsage();
+        db.incrementUsageCounter(req.userId, req.path, 'web').catch(e => {
+            console.error('Error logging usage:', e);
+        });
 
-        // console.log(`🔓 Auth success. User ID: ${decoded.id}`);
         next();
     } catch (e) {
         console.error('🔒 AuthMiddleware: Invalid token', e.message);
-        // Если токен протух или поддельный - очищаем куку и даем ошибку
         res.clearCookie('token');
         return res.status(401).json({ error: 'Unauthorized: Invalid token' });
     }

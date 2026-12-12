@@ -15,9 +15,14 @@ if (TG && TG.initDataUnsafe && TG.initDataUnsafe.user) {
 
 // Определяем BASE_URL
 const BASE_URL = '/budzet';
+let isRedirectingToAuth = false;
 
-// 2. Универсальная функция fetch с проверкой авторизации
+// 2. Универсальная функция fetch с проверкой авторизации и таймаутом
 export async function fetchWithAuth(url, options = {}) {
+    if (isRedirectingToAuth) {
+        throw new Error('Unauthorized');
+    }
+
     // Если заголовков нет, создаем объект
     if (!options.headers) options.headers = {};
     
@@ -26,15 +31,37 @@ export async function fetchWithAuth(url, options = {}) {
         options.headers['X-User-Id'] = CURRENT_USER_ID;
     }
 
-    const res = await fetch(url, options);
-    
-    if (res.status === 401) {
-        // Если протух токен или нет доступа
-        window.location.href = '/budzet/login.html';
-        throw new Error('Unauthorized');
+    let controller = null;
+    let timeoutId = null;
+    let didTimeout = false;
+
+    if (!options.signal && typeof AbortController !== 'undefined') {
+        controller = new AbortController();
+        options.signal = controller.signal;
+        timeoutId = setTimeout(() => {
+            didTimeout = true;
+            controller.abort();
+        }, 20000);
     }
-    
-    return res;
+
+    try {
+        const res = await fetch(url, options);
+        
+        if (res.status === 401) {
+            isRedirectingToAuth = true;
+            window.location.href = '/budzet/login.html';
+            throw new Error('Unauthorized');
+        }
+        
+        return res;
+    } catch (e) {
+        if (didTimeout) {
+            throw new Error('Сервер отвечает слишком долго (таймаут 20с)');
+        }
+        throw e;
+    } finally {
+        if (timeoutId) clearTimeout(timeoutId);
+    }
 }
 
 // 3. Обертка для JSON-запросов
@@ -51,7 +78,9 @@ async function request(endpoint, method = 'GET', body = null) {
         if (!res.ok) throw new Error(`API Error: ${res.status}`);
         return await res.json();
     } catch (e) {
-        console.error(`Request failed: ${endpoint}`, e);
+        if (!isRedirectingToAuth && e?.name !== 'AbortError') {
+            console.error(`Request failed: ${endpoint}`, e);
+        }
         throw e;
     }
 }

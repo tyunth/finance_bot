@@ -8,6 +8,7 @@ const USER_MAPPING = {
 };
 
 router.use(async (req, res, next) => {
+    if (req.userIdResolved) return next();
     try {
         if (req.user && req.user.id) {
             // 1. Сначала берем ID из сессии (это ID=2)

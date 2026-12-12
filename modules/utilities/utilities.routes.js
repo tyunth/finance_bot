@@ -3,6 +3,7 @@ const router = express.Router();
 const db = require('../../db');
 
 router.use(async (req, res, next) => {
+    if (req.userIdResolved) return next();
     try {
         if (req.user && req.user.id) {
             let effectiveId = req.user.id;

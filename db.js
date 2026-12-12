@@ -7,6 +7,11 @@ const db = new sqlite3.Database(DB_PATH, (err) => {
         console.error('Ошибка подключения к БД:', err.message);
     } else {
         console.log('Подключение к SQLite успешно.');
+        db.configure('busyTimeout', 5000);
+        db.run('PRAGMA journal_mode = WAL;', (walErr) => {
+            if (walErr) console.warn('SQLite WAL pragma warning:', walErr.message);
+        });
+        db.run('PRAGMA synchronous = NORMAL;');
         initializeTables();
     }
 });
@@ -25,9 +30,8 @@ function initializeTables() {
             created_at TEXT
         )`);
         
-            // Миграция для старых баз: пытаемся добавить колонку, если её нет
+        // Миграция для старых баз: пытаемся добавить колонку, если её нет
         db.run("ALTER TABLE users ADD COLUMN password TEXT", () => {});
-        });
         
 
         // --- 2. Основные таблицы (Обновляем структуру) ---
@@ -259,6 +263,12 @@ function initializeTables() {
             });
         });
 
+        // Индексы для ускорения выборок
+        db.run("CREATE INDEX IF NOT EXISTS idx_transactions_user_date ON transactions(user_id, date)", () => {});
+        db.run("CREATE INDEX IF NOT EXISTS idx_transactions_receipt ON transactions(receipt_id)", () => {});
+        db.run("CREATE INDEX IF NOT EXISTS idx_categories_user_type ON categories(user_id, type)", () => {});
+        db.run("CREATE INDEX IF NOT EXISTS idx_students_user_active ON students(user_id, is_active)", () => {});
+
         // Одноразовая миграция: раньше админ всегда имел доступ ко всем модулям,
         // поэтому переносим дефолтное 'finance' -> 'all', чтобы далее модули можно было отключать вручную
         db.get("SELECT value FROM settings WHERE key = 'admin_modules_editable_v1'", (err, row) => {
@@ -267,7 +277,7 @@ function initializeTables() {
                 db.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('admin_modules_editable_v1', '1')");
             });
         });
-    
+    });
 }
 
 // Обертки

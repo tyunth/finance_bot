@@ -198,6 +198,9 @@ async function initData() {
         try {
             me = await API.system.getMe();
         } catch (error) {
+            if (error?.message === 'Unauthorized' || error?.name === 'AbortError') {
+                return;
+            }
             console.warn('⚠️ API /users/me не найден (404) или ошибка сети. Использую стандартные права.');
             // Не выкидываем ошибку дальше, чтобы приложение загрузилось
         }
@@ -251,9 +254,7 @@ async function initData() {
         loadShopping();
         loadDebts();
         loadStudents();
-        loadUtilities();
         if(me.role === 'admin') loadAdmin(); // Загружаем админку только если роль admin
-        initCalendar();
 
         // KPI
         const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
@@ -263,6 +264,7 @@ async function initData() {
         } catch (e) { console.error('KPI Error:', e); }
 
     } catch (e) {
+        if (e?.message === 'Unauthorized' || e?.name === 'AbortError') return;
         console.error(e);
         document.getElementById('loading').textContent = 'Ошибка загрузки данных: ' + e.message;
     }
@@ -282,6 +284,7 @@ function switchTab(tab) {
     
     // Lazy load
     if(tab === 'utilities') loadUtilities();
+    if(tab === 'calendar') initCalendar();
     if(tab === 'words') loadWords();
     if(tab === 'files') loadFiles();
     if(tab === 'admin') loadAdmin();
@@ -1892,9 +1895,12 @@ async function loadDebts() {
 }
 
 async function initCalendar() {
+    const frame = document.getElementById('calendar-frame');
+    if (!frame || frame.dataset.loaded) return;
     const res = await API.system.getConfig();
     if(res.calendarId) {
-        document.getElementById('calendar-frame').src = `https://calendar.google.com/calendar/embed?src=${encodeURIComponent(res.calendarId)}&ctz=Asia%2FAlmaty`;
+        frame.src = `https://calendar.google.com/calendar/embed?src=${encodeURIComponent(res.calendarId)}&ctz=Asia%2FAlmaty`;
+        frame.dataset.loaded = '1';
     }
 }
 
