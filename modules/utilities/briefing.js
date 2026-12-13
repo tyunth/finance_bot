@@ -11,11 +11,16 @@ async function sendMorningBriefing(bot, chatId) {
         console.log('✅ Выполненные задачи архивированы');
 
         // --- 2. СБОР ДАННЫХ ---
+        const modules = await db.getUserModules(chatId);
+        const hasAll = modules.includes('all');
+        const hasSport = hasAll || modules.includes('sport');
+        const hasWords = hasAll || modules.includes('words');
+
         const dataContext = {
             weather: null,
             calendar: [],
             todos: [],
-            sport: { yesterday: null, today: null }
+            sport: null
         };
 
         // 1. Погода
@@ -25,27 +30,34 @@ async function sendMorningBriefing(bot, chatId) {
             dataContext.weather = { morning: h.temperature_2m[8], day: h.temperature_2m[14], is_snow: h.precipitation.slice(0, 24).reduce((a,b)=>a+b,0) > 0.5 };
         } catch(e) {}
 
-        // 2. Спорт
-        try {
-            const yesterdaySummary = await sport.getDailySummary(chatId, -1);
-            const todaySummary = await sport.getDailySummary(chatId, 0);
-            
-            dataContext.sport.yesterday = yesterdaySummary;
-            dataContext.sport.todayBlocks = todaySummary ? todaySummary.blocks : [];
-        } catch(e) { console.error('Ошибка спорта:', e.message); }
+        // 2. Спорт (только если модуль включен)
+        if (hasSport) {
+            dataContext.sport = { yesterday: null, todayBlocks: [] };
+            try {
+                const yesterdaySummary = await sport.getDailySummary(chatId, -1);
+                const todaySummary = await sport.getDailySummary(chatId, 0);
+                
+                dataContext.sport.yesterday = yesterdaySummary;
+                dataContext.sport.todayBlocks = todaySummary ? todaySummary.blocks : [];
+            } catch(e) { console.error('Ошибка спорта:', e.message); }
+        }
 
-        // 3. English
-        const word = await ai.generateEnglishWord();
-        if (word) await db.addEnglishWord(chatId, word);
+        // 3. English (только если модуль включен)
+        let word = null;
+        if (hasWords) {
+            word = await ai.generateEnglishWord();
+            if (word) await db.addEnglishWord(chatId, word);
+        }
 
         // --- 3. ГЕНЕРАЦИЯ ТЕКСТА ---
         const text = await ai.generateMorningBriefing(
             dataContext.weather, 
             [], 
             [], 
-            dataContext.sport.yesterday,
-            dataContext.sport.todayBlocks,
-            word
+            dataContext.sport ? dataContext.sport.yesterday : null,
+            dataContext.sport ? dataContext.sport.todayBlocks : null,
+            word,
+            { includeSport: hasSport, includeWords: hasWords }
         );
 
         if (text) {

@@ -3,32 +3,35 @@ require('dotenv').config();
 
 const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY);
 
-const SYSTEM_PROMPT_MORNING = `
+function buildMorningSystemPrompt({ includeWords, includeSport }) {
+    const sections = [
+        '1. **Приветствие** (1 короткая фраза).',
+        '2. 🌦 **Погода:** (Утро -> День, осадки).'
+    ];
+    let idx = 3;
+    if (includeWords) {
+        sections.push(`${idx}. 🇬🇧 **Word of the Day:**\n   - *{Слово}* — {Перевод}.\n   - {Определение}.\n   - Пример: _{Пример}_.`);
+        idx++;
+    }
+    sections.push(`${idx}. 🗓 **Планы:** (Календарь. Если пусто — не пиши раздел).`);
+    idx++;
+    if (includeSport) {
+        sections.push(`${idx}. 🏋️‍♂️ **Спорт:**\n   - *Вчера:* (Дай оценку одной фразой в зависимости от процента. Если 0% — мягко пожури. Если 100% — похвали).\n   - *Сегодня:* По плану: {Перечисли названия блоков, если есть}. Подробнее по команде /sport"!`);
+    }
+
+    return `
 Ты — личный ассистент. Тон: бодрый, краткий.
 Твоя задача — составить сводку утра.
 
-ВХОДНЫЕ ДАННЫЕ:
-1. [WEATHER] - Погода.
-2. [CALENDAR] - События.
-3. [SPORT_YESTERDAY] - Процент выполнения плана вчера (0-100%).
-4. [SPORT_TODAY_BLOCKS] - Названия блоков тренировки на сегодня (например: "Утро", "Вечер").
-5. [ENGLISH_WORD] - Слово дня (JSON).
-
 СТРУКТУРА ОТВЕТА:
-1. **Приветствие** (1 короткая фраза).
-2. 🌦 **Погода:** (Утро -> Вечер, осадки).
-3. 🇬🇧 **Word of the Day:**
-   - *{Слово}* — {Перевод}.
-   - {Определение}.
-   - Пример: _{Пример}_.
-4. 🗓 **Планы:** (Календарь. Если пусто — не пиши раздел).
-5. 🏋️‍♂️ **Спорт:**
-   - *Вчера:* (Дай оценку одной фразой в зависимости от процента. Если 0% — мягко пожури. Если 100% — похвали).
-   - *Сегодня:* По плану: {Перечисли названия блоков, если есть}. Подробнее по команде /sport"!
-6. 💡 **Мысль дня:** (1 мотивационная фраза).
+${sections.join('\n')}
 
-НЕ ИСПОЛЬЗУЙ markdown заголовки (#), только жирный текст (**).
+ПРАВИЛА:
+- НЕ ИСПОЛЬЗУЙ markdown заголовки (#), только жирный текст (**).
+- НЕ добавляй «Мысль дня», цитаты или мотивационные лозунги в конце.
+- Включай ТОЛЬКО те разделы, которые указаны в структуре выше и для которых есть данные.
 `;
+}
 
 const SYSTEM_PROMPT_ENGLISH = `
 Ты — преподаватель английского. Твоя задача — дать ОДНО интересное английское слово или идиому уровня B1-B2 (Intermediate).
@@ -43,18 +46,32 @@ const SYSTEM_PROMPT_ENGLISH = `
 }
 `;
 
-async function generateMorningBriefing(weather, calendar, todo, sportYesterday, sportTodayBlocks, englishWord) {
+async function generateMorningBriefing(weather, calendar, todo, sportYesterday, sportTodayBlocks, englishWord, options = {}) {
     const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
-    const prompt = `
-    DATA:
-    [WEATHER]: ${JSON.stringify(weather)}
-    [CALENDAR]: ${JSON.stringify(calendar)}
-    [SPORT_YESTERDAY]: ${JSON.stringify(sportYesterday || { percent: 0 })}
-    [SPORT_TODAY_BLOCKS]: ${JSON.stringify(sportTodayBlocks || [])}
-    [ENGLISH_WORD]: ${JSON.stringify(englishWord || {})}
-    `;
+    const includeWords = options.includeWords !== undefined
+        ? Boolean(options.includeWords && englishWord)
+        : Boolean(englishWord);
+    const includeSport = options.includeSport !== undefined
+        ? Boolean(options.includeSport)
+        : ((sportYesterday !== null && sportYesterday !== undefined) || (Array.isArray(sportTodayBlocks) && sportTodayBlocks.length > 0));
+
+    const dataLines = [
+        `[WEATHER]: ${JSON.stringify(weather)}`,
+        `[CALENDAR]: ${JSON.stringify(calendar)}`
+    ];
+    if (includeSport) {
+        dataLines.push(`[SPORT_YESTERDAY]: ${JSON.stringify(sportYesterday || { percent: 0 })}`);
+        dataLines.push(`[SPORT_TODAY_BLOCKS]: ${JSON.stringify(sportTodayBlocks || [])}`);
+    }
+    if (includeWords) {
+        dataLines.push(`[ENGLISH_WORD]: ${JSON.stringify(englishWord)}`);
+    }
+
+    const systemPrompt = buildMorningSystemPrompt({ includeWords, includeSport });
+    const prompt = `DATA:\n${dataLines.join('\n')}`;
+
     try {
-        const result = await model.generateContent([SYSTEM_PROMPT_MORNING, prompt]);
+        const result = await model.generateContent([systemPrompt, prompt]);
         return result.response.text();
     } catch (error) {
         console.error("AI Briefing Error:", error);
