@@ -104,8 +104,8 @@ router.get('/', async (req, res) => {
     }
 });
 
-// Скачивание файла (открыто для всех, по ID)
-router.get('/:id', async (req, res) => {
+// Скачивание файла (открыто по прямой ссылке из бота)
+async function downloadFileHandler(req, res) {
     try {
         const fileId = req.params.id;
         const file = await db.dbGet('SELECT * FROM files WHERE id = ?', [fileId]);
@@ -127,7 +127,9 @@ router.get('/:id', async (req, res) => {
         console.error('Download error:', e);
         res.status(500).json({ error: e.message });
     }
-});
+}
+
+router.get('/:id', downloadFileHandler);
 
 // Удаление файла (требует аутентификации)
 router.delete('/:id', async (req, res) => {
@@ -156,3 +158,4 @@ router.delete('/:id', async (req, res) => {
 });
 
 module.exports = router;
+module.exports.downloadFileHandler = downloadFileHandler;

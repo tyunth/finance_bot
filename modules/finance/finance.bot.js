@@ -245,6 +245,27 @@ bot.on('text', async (ctx, next) => {
         }
     }
 
+    // --- ЛОГИКА РЕДАКТИРОВАНИЯ СУММЫ (edit <id>) ---
+    if ((state.type === 'edit_income' || state.type === 'edit_expense') && state.step === 'EDIT_AMOUNT') {
+        const amount = parseAmount(text);
+        if (amount === null || amount < 0) return ctx.reply('Введите корректное число (или 0 для удаления).');
+
+        const menu = await getMainMenu(ctx.from.id);
+        if (amount === 0) {
+            await db.dbRun('DELETE FROM transactions WHERE id = ? AND user_id = ?', [state.txId, ctx.from.id]);
+            ctx.session.state = {};
+            return ctx.reply(`🗑 Запись #${state.txId} удалена.`, menu);
+        }
+
+        await db.dbRun('UPDATE transactions SET amount = ? WHERE id = ? AND user_id = ?', [amount, state.txId, ctx.from.id]);
+        const { balances } = await db.getBalances(ctx.from.id);
+        ctx.session.state = {};
+        return ctx.reply(
+            `✅ Запись #${state.txId} обновлена: *${formatAmount(amount)}*\n💰 Баланс осн.: ${formatAmount(balances['Основной'])}`,
+            { parse_mode: 'Markdown', ...menu }
+        );
+    }
+
     return next();
 });
 

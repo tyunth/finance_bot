@@ -278,4 +278,200 @@ router.post('/shops/alias', safeHandler(async (req, res) => {
     res.json({ status: 'ok', message: `Теперь я знаю, что ${raw_name} это ${brand_name}` });
 }));
 
+// --- ПЕРЕВОДЫ, ДЕПОЗИТЫ И СВЕРКА БАЛАНСА ---
+router.post('/transactions/transfer', safeHandler(async (req, res) => {
+    const { sourceAccount, targetAccount, amount, date, comment } = req.body;
+    const numAmount = parseFloat(amount);
+    if (!sourceAccount || !targetAccount || sourceAccount === targetAccount) {
+        return res.status(400).json({ error: 'Выберите два разных счёта' });
+    }
+    if (!numAmount || numAmount <= 0) {
+        return res.status(400).json({ error: 'Сумма должна быть больше 0' });
+    }
+
+    await db.addTransaction({
+        userId: req.userId,
+        type: 'transfer',
+        amount: numAmount,
+        category: 'Перевод',
+        tag: 'Перевод',
+        comment: comment || `Перевод ${sourceAccount} -> ${targetAccount}`,
+        sourceAccount,
+        targetAccount,
+        date
+    });
+    res.json({ status: 'ok' });
+}));
+
+router.post('/accounts/deposit', safeHandler(async (req, res) => {
+    const { name, bank_name, rate, term_date, initialAmount, fromMain } = req.body;
+    const cleanName = String(name || '').trim();
+    if (!cleanName) return res.status(400).json({ error: 'Укажите название депозита' });
+
+    const existing = await db.dbGet('SELECT id FROM accounts WHERE user_id = ? AND name = ?', [req.userId, cleanName]);
+    if (existing) return res.status(400).json({ error: 'Счёт с таким названием уже существует' });
+
+    const now = new Date().toISOString().split('T')[0];
+    await db.dbRun(
+        `INSERT INTO accounts (user_id, name, balance, is_deposit, rate, term_date, bank_name, start_date)
+         VALUES (?, ?, 0, 1, ?, ?, ?, ?)`,
+        [req.userId, cleanName, parseFloat(rate) || 0, term_date || null, bank_name || '', now]
+    );
+
+    const initSum = parseFloat(initialAmount) || 0;
+    if (initSum > 0) {
+        if (fromMain) {
+            await db.addTransaction({
+                userId: req.userId,
+                type: 'transfer',
+                amount: initSum,
+                category: 'Перевод',
+                tag: 'Перевод',
+                comment: `Открытие депозита ${cleanName}`,
+                sourceAccount: 'Основной',
+                targetAccount: cleanName
+            });
+        } else {
+            await db.addTransaction({
+                userId: req.userId,
+                type: 'income',
+                amount: initSum,
+                category: 'Депозит',
+                tag: 'Депозит',
+                comment: `Начальный остаток (${cleanName})`,
+                sourceAccount: null,
+                targetAccount: cleanName
+            });
+        }
+    }
+
+    res.json({ status: 'ok' });
+}));
+
+router.post('/accounts/reconcile', safeHandler(async (req, res) => {
+    const { account, actualBalance } = req.body;
+    const targetAcc = String(account || '').trim();
+    const targetVal = parseFloat(actualBalance);
+    if (!targetAcc) return res.status(400).json({ error: 'Укажите счёт' });
+    if (isNaN(targetVal)) return res.status(400).json({ error: 'Некорректная сумма остатка' });
+
+    const { balances } = await db.getBalances(req.userId);
+    const currentVal = parseFloat(balances[targetAcc] || 0);
+    const diff = Math.round((targetVal - currentVal) * 100) / 100;
+
+    if (Math.abs(diff) < 0.01) {
+        return res.json({ status: 'ok', diff: 0 });
+    }
+
+    await db.addTransaction({
+        userId: req.userId,
+        type: diff > 0 ? 'income' : 'expense',
+        amount: Math.abs(diff),
+        category: 'Другое',
+        tag: 'Корректировка',
+        comment: `Сверка баланса (${targetAcc})`,
+        sourceAccount: diff < 0 ? targetAcc : null,
+        targetAccount: diff > 0 ? targetAcc : null
+    });
+
+    res.json({ status: 'ok', diff });
+}));
+
+// --- УПРАВЛЕНИЕ КАТЕГОРИЯМИ И КЛЮЧЕВЫМИ СЛОВАМИ ---
+router.post('/categories/add', safeHandler(async (req, res) => {
+    const name = String(req.body.name || '').trim();
+    const type = req.body.type === 'income' ? 'income' : 'expense';
+    if (!name) return res.status(400).json({ error: 'Введите название категории' });
+
+    const exists = await db.dbGet(
+        'SELECT id FROM categories WHERE user_id = ? AND name = ? AND type = ?',
+        [req.userId, name, type]
+    );
+    if (exists) return res.status(400).json({ error: 'Такая категория уже есть' });
+
+    await db.addCategory(req.userId, name, type);
+    res.json({ status: 'ok' });
+}));
+
+router.post('/categories/rename', safeHandler(async (req, res) => {
+    const oldName = String(req.body.oldName || '').trim();
+    const newName = String(req.body.newName || '').trim();
+    const type = req.body.type === 'income' ? 'income' : 'expense';
+    if (!oldName || !newName) return res.status(400).json({ error: 'Укажите старое и новое название' });
+
+    await db.dbRun(
+        'UPDATE categories SET name = ? WHERE user_id = ? AND name = ? AND type = ?',
+        [newName, req.userId, oldName, type]
+    );
+    await db.dbRun(
+        'UPDATE transactions SET category = ? WHERE user_id = ? AND type = ? AND category = ?',
+        [newName, req.userId, type, oldName]
+    );
+    await db.dbRun('UPDATE keywords SET category = ? WHERE category = ?', [newName, oldName]);
+    res.json({ status: 'ok' });
+}));
+
+router.post('/categories/delete', safeHandler(async (req, res) => {
+    const name = String(req.body.name || '').trim();
+    const type = req.body.type === 'income' ? 'income' : 'expense';
+    if (!name) return res.status(400).json({ error: 'Укажите название категории' });
+
+    await db.dbRun(
+        'DELETE FROM categories WHERE user_id = ? AND name = ? AND type = ?',
+        [req.userId, name, type]
+    );
+    res.json({ status: 'ok' });
+}));
+
+router.get('/keywords', safeHandler(async (req, res) => {
+    const rows = await db.dbAll('SELECT keyword, category FROM keywords ORDER BY keyword ASC');
+    res.json(rows);
+}));
+
+router.post('/keywords/delete', safeHandler(async (req, res) => {
+    const keyword = String(req.body.keyword || '');
+    await db.dbRun('DELETE FROM keywords WHERE keyword = ?', [keyword]);
+    res.json({ status: 'ok' });
+}));
+
+// --- ЧЕКИ: СПИСОК И УДАЛЕНИЕ ---
+router.get('/receipts', safeHandler(async (req, res) => {
+    const receipts = await db.dbAll(`
+        SELECT r.id, r.shop_name, r.shop_address, r.date, r.total_sum, r.calculated_sum, r.item_count, r.discount,
+               a.brand_name,
+               COALESCE(a.brand_name, r.shop_name) AS display_shop,
+               CASE WHEN r.photo_file_id IS NOT NULL AND r.photo_file_id != '' THEN 1 ELSE 0 END AS has_receipt_photo
+        FROM receipts r
+        LEFT JOIN shop_aliases a ON r.shop_name = a.raw_name AND a.user_id = r.user_id
+        WHERE r.user_id = ?
+        ORDER BY r.date DESC, r.id DESC
+    `, [req.userId]);
+
+    const txs = await db.dbAll(
+        'SELECT id, receipt_id, amount, category, comment, date FROM transactions WHERE user_id = ? AND receipt_id IS NOT NULL ORDER BY id ASC',
+        [req.userId]
+    );
+    const itemsByReceipt = new Map();
+    for (const tx of txs) {
+        if (!itemsByReceipt.has(tx.receipt_id)) itemsByReceipt.set(tx.receipt_id, []);
+        itemsByReceipt.get(tx.receipt_id).push(tx);
+    }
+
+    res.json(receipts.map(r => ({
+        ...r,
+        items: itemsByReceipt.get(r.id) || []
+    })));
+}));
+
+router.post('/receipts/:id/delete', safeHandler(async (req, res) => {
+    const receiptId = req.params.id;
+    const receipt = await db.dbGet('SELECT id, user_id FROM receipts WHERE id = ?', [receiptId]);
+    if (!receipt || receipt.user_id !== req.userId) {
+        return res.status(403).json({ error: 'Access Denied' });
+    }
+    await db.dbRun('DELETE FROM transactions WHERE receipt_id = ? AND user_id = ?', [receiptId, req.userId]);
+    await db.dbRun('DELETE FROM receipts WHERE id = ? AND user_id = ?', [receiptId, req.userId]);
+    res.json({ status: 'ok' });
+}));
+
 module.exports = router;

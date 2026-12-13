@@ -177,6 +177,7 @@ function initializeTables() {
         is_automatic INTEGER DEFAULT 0,
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP
         )`);
+        db.run("ALTER TABLE one_second_videos ADD COLUMN is_automatic INTEGER DEFAULT 0", () => {});
 
         // --- СПОРТ: ВЫХОДНЫЕ ДНИ ---
         db.run(`CREATE TABLE IF NOT EXISTS sport_rest_days (
@@ -1109,17 +1110,18 @@ function getAllSettings() {
 }
 
 async function updateShoppingItem(userId, data) {
-    // Исправление: явно берем price_estimate из пришедших данных
-    const { id, title, url, price_estimate } = data;
+    // Исправление: явно берем price_estimate и type из пришедших данных
+    const { id, title, url, price_estimate, type } = data;
     
     // Если вдруг пришло поле 'price', используем его как запасной вариант
     const finalPrice = price_estimate || data.price || 0;
+    const finalType = ['buy', 'market', 'wish'].includes(type) ? type : 'buy';
 
     return dbRun(
         `UPDATE shopping_list 
-         SET item_name = ?, price_estimate = ?, url = ? 
+         SET item_name = ?, type = ?, price_estimate = ?, url = ? 
          WHERE id = ? AND user_id = ?`,
-        [title, finalPrice, url || '', id, userId]
+        [title, finalType, finalPrice, url || '', id, userId]
     );
 }
 

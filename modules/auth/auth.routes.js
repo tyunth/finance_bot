@@ -3,6 +3,8 @@ const router = express.Router();
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const db = require('../../db');
+const config = require('../../config');
+const authMiddleware = require('./auth.middleware');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'super-secret-key-change-it';
 
@@ -51,11 +53,13 @@ router.get('/me', async (req, res) => {
     }
 });
 
-// Утилита: Задать пароль (временно, чтобы ты мог задать себе пароль первый раз)
-// Вызови это через Postman/Curl один раз: POST /auth/set-password { "id": 1, "password": "123" }
-router.post('/set-password', async (req, res) => {
+// Задать пароль (только для авторизованного администратора)
+router.post('/set-password', authMiddleware, async (req, res) => {
+    if (req.user?.role !== 'admin' && req.userId !== config.ADMIN_ID) {
+        return res.status(403).json({ error: 'Access denied' });
+    }
     const { id, password } = req.body;
-    // В реале тут нужна защита, но пока так
+    if (!id || !password) return res.status(400).json({ error: 'id and password required' });
     const hash = await bcrypt.hash(password, 10);
     await db.setUserPassword(id, hash);
     res.json({ status: 'Password set' });

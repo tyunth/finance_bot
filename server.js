@@ -42,9 +42,10 @@ app.use(express.static(path.join(__dirname, 'public')));
 app.use('/auth', authRoutes);
 app.use('/ha', require('./modules/home/home.routes'));
 
-// Открытые маршруты файлов (скачивание без авторизации)
+// Открытое скачивание конкретного файла по ID (для ссылок из Telegram-бота)
 const filesRoutesPublic = require('./modules/files/files.routes');
-app.use('/files', filesRoutesPublic);
+app.get('/files/:id(\\d+)', filesRoutesPublic.downloadFileHandler);
+app.get('/budzet/files/:id(\\d+)', filesRoutesPublic.downloadFileHandler);
 
 // Открытый маршрут для конфига (без авторизации)
 app.get('/config', (req, res) => {

@@ -11,6 +11,7 @@ let STATE = {
     shopping: [],
     words: [],
     me: { role: 'user', modules: 'all' },
+    balances: {},
     receiptPhotoUrls: {}
 };
 const DEFAULT_INCOME_CATEGORIES = ['Репетиторство', 'Стипендия', 'Зарплата', 'Фриланс', 'Подарок', 'Проценты', 'Кэшбэк', 'Другое'];
@@ -129,7 +130,7 @@ function setupEventListeners() {
         }
     });
 
-    // Траты из будущего и просмотр чеков
+    // Траты из будущего, чеки, категории и счета
     document.getElementById('btn-open-future-tx')?.addEventListener('click', openFutureTransactionsModal);
     document.getElementById('future-tx-list')?.addEventListener('click', handleFutureTxClick);
     document.getElementById('btn-toggle-tx-receipt')?.addEventListener('click', toggleTxModalReceiptPhoto);
@@ -141,6 +142,21 @@ function setupEventListeners() {
     document.getElementById('modal-receipt-photo')?.addEventListener('click', (e) => {
         if (e.target.id === 'modal-receipt-photo') closeReceiptPhotoZoom();
     });
+
+    document.getElementById('btn-open-transfer')?.addEventListener('click', openTransferModal);
+    document.getElementById('form-transfer')?.addEventListener('submit', handleTransferSubmit);
+    document.getElementById('btn-open-deposit')?.addEventListener('click', openDepositModal);
+    document.getElementById('form-deposit')?.addEventListener('submit', handleDepositSubmit);
+    document.getElementById('btn-open-reconcile')?.addEventListener('click', openReconcileModal);
+    document.getElementById('reconcile-account')?.addEventListener('change', updateReconcilePreview);
+    document.getElementById('form-reconcile')?.addEventListener('submit', handleReconcileSubmit);
+
+    document.getElementById('btn-open-categories')?.addEventListener('click', openCategoriesModal);
+    document.getElementById('form-add-category')?.addEventListener('submit', handleAddCategorySubmit);
+    document.getElementById('modal-categories')?.addEventListener('click', handleCategoriesModalClick);
+
+    document.getElementById('btn-open-receipts')?.addEventListener('click', openReceiptsModal);
+    document.getElementById('receipts-mgr-list')?.addEventListener('click', handleReceiptsManagerClick);
 
     // Коммуналка
     document.getElementById('utility-bulk-form')?.addEventListener('submit', handleUtilitySubmit);
@@ -185,6 +201,47 @@ function setupEventListeners() {
     });
 }
 
+function applyFinancePayload(cats, txs, bal) {
+    if (Array.isArray(cats)) {
+        STATE.categories = cats;
+        STATE.categoriesByType = {
+            income: DEFAULT_INCOME_CATEGORIES,
+            expense: cats.filter(c => !DEFAULT_INCOME_CATEGORIES.includes(c) || c === 'Другое')
+        };
+    } else {
+        const expenseCats = cats.expense || [];
+        const incomeCats = (cats.income && cats.income.length) ? cats.income : DEFAULT_INCOME_CATEGORIES;
+        STATE.categoriesByType = { expense: expenseCats, income: incomeCats };
+        STATE.categories = cats.all || [...new Set([...expenseCats, ...incomeCats])].sort();
+    }
+    STATE.transactions = txs;
+    STATE.accounts = bal.accountsList || [];
+    STATE.balances = bal.balances || {};
+    updateFutureTxBadge();
+
+    renderBalances(STATE.balances);
+    fillCategorySelects();
+    fillTagSelects();
+    loadShopAnalytics();
+}
+
+async function refreshFinanceData() {
+    const [cats, txs, bal] = await Promise.all([
+        API.finance.getCategories(),
+        API.finance.getTransactions(),
+        API.finance.getBalances()
+    ]);
+    applyFinancePayload(cats, txs, bal);
+    renderAnalyticsFromState();
+
+    const now = new Date();
+    const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    try {
+        const kpiData = await API.system.getKPI(monthKey);
+        document.getElementById('stat-lessons-count').textContent = kpiData.count || 0;
+    } catch (e) { console.error('KPI Error:', e); }
+}
+
 // --- INIT DATA ---
 async function initData() {
     try {
@@ -214,27 +271,7 @@ async function initData() {
             API.finance.getTransactions(),
             API.finance.getBalances()
         ]);
-        
-        if (Array.isArray(cats)) {
-            STATE.categories = cats;
-            STATE.categoriesByType = {
-                income: DEFAULT_INCOME_CATEGORIES,
-                expense: cats.filter(c => !DEFAULT_INCOME_CATEGORIES.includes(c) || c === 'Другое')
-            };
-        } else {
-            const expenseCats = cats.expense || [];
-            const incomeCats = (cats.income && cats.income.length) ? cats.income : DEFAULT_INCOME_CATEGORIES;
-            STATE.categoriesByType = { expense: expenseCats, income: incomeCats };
-            STATE.categories = cats.all || [...new Set([...expenseCats, ...incomeCats])].sort();
-        }
-        STATE.transactions = txs;
-        STATE.accounts = bal.accountsList;
-        updateFutureTxBadge();
-
-        renderBalances(bal.balances);
-        fillCategorySelects();
-        fillTagSelects();
-        loadShopAnalytics();
+        applyFinancePayload(cats, txs, bal);
         
         // 2. Устанавливаем фильтры дат (всегда: начало месяца - сегодня для избежания проблем с кешем)
         const now = new Date();
@@ -759,7 +796,7 @@ window.useSubscriptionLesson = async (id) => {
     if (res && res.success === false) {
         alert('На абонементе не осталось уроков');
     }
-    await Promise.all([loadStudents(), initData()]);
+    await Promise.all([loadStudents(), refreshFinanceData()]);
 };
 
 window.openStudentSubModal = (id) => {
@@ -787,7 +824,7 @@ async function handleStudentSubSubmit(e) {
     const data = Object.fromEntries(new FormData(e.target).entries());
     await API.students.action({ action: 'buy_subscription', ...data });
     closeAllModals();
-    await initData();
+    await Promise.all([loadStudents(), refreshFinanceData()]);
 }
 
 window.openStudentModal = () => {
@@ -914,7 +951,13 @@ window.openStudentStats = async (id) => {
         options: { responsive: true, maintainAspectRatio: false }
     });
     
-    // 4. Объединенная история оплат и списаний по абонементу
+    // 4. Объединенная история оплат, абонемента и отмен
+    const cancelReasonMap = {
+        cancelled_agreed: 'Согласовано',
+        cancelled_teacher: 'Учитель отменил',
+        cancelled_student: 'Ученик отменил'
+    };
+    const cancelledLessons = lessonHistory.filter(h => String(h.status || '').startsWith('cancelled_'));
     const historyItems = [
         ...txs.map(t => ({
             date: t.date,
@@ -927,8 +970,14 @@ window.openStudentStats = async (id) => {
             label: `✅ Проведён по абонементу`,
             value: '-1 ур.',
             cls: 'text-purple-600'
+        })),
+        ...cancelledLessons.map(h => ({
+            date: h.date,
+            label: `❌ Отмена (${cancelReasonMap[h.status] || h.reason || 'отменён'})`,
+            value: h.lost_income ? `-${formatCurrency(h.lost_income)}` : 'отмена',
+            cls: 'text-red-500'
         }))
-    ].sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 15);
+    ].sort((a, b) => String(b.date).localeCompare(String(a.date))).slice(0, 20);
 
     document.getElementById('stats-history').innerHTML = historyItems.map(item => `
         <div class="flex justify-between border-b pb-1 text-xs gap-2">
@@ -970,7 +1019,7 @@ async function deleteTransaction(id) {
         });
         
         if(res.ok) {
-            await initData(); // Перезагружаем всё
+            await refreshFinanceData();
         } else {
             const err = await res.json();
             alert('Ошибка удаления: ' + (err.error || 'Неизвестная ошибка'));
@@ -1746,7 +1795,7 @@ async function handleFutureTxClick(e) {
         if (!newDate) return alert('Укажите дату');
         try {
             await API.finance.updateReceiptDate(receiptId, newDate);
-            await Promise.all([loadFutureTransactions(), initData()]);
+            await Promise.all([loadFutureTransactions(), refreshFinanceData()]);
         } catch (err) {
             console.error(err);
             alert('Ошибка обновления даты чека');
@@ -1770,7 +1819,7 @@ async function handleFutureTxClick(e) {
         };
         try {
             await API.finance.editTransaction(payload);
-            await Promise.all([loadFutureTransactions(), initData()]);
+            await Promise.all([loadFutureTransactions(), refreshFinanceData()]);
         } catch (err) {
             console.error(err);
             alert('Ошибка сохранения записи');
@@ -1783,7 +1832,7 @@ async function handleFutureTxClick(e) {
         if (!confirm('Удалить эту запись?')) return;
         try {
             await API.finance.deleteTransaction(delBtn.dataset.id);
-            await Promise.all([loadFutureTransactions(), initData()]);
+            await Promise.all([loadFutureTransactions(), refreshFinanceData()]);
         } catch (err) {
             console.error(err);
             alert('Ошибка удаления записи');
@@ -1796,7 +1845,7 @@ async function handleTxSubmit(e) {
     const data = Object.fromEntries(new FormData(e.target).entries());
     await API.finance[data.id ? 'editTransaction' : 'addTransaction'](data);
     closeAllModals();
-    await initData();
+    await refreshFinanceData();
 }
 
 function renderDoughnut(id, dataMap, key) {
@@ -1887,11 +1936,283 @@ async function loadDebts() {
     if(!debts.length) { panel.classList.add('hidden'); return; }
     panel.classList.remove('hidden');
     list.innerHTML = debts.map(d => `
-        <div class="bg-white p-2 rounded-lg border border-red-100 flex justify-between items-center">
-            <span class="text-sm font-bold text-gray-800">${d.student_name}</span>
-            <span class="text-sm font-bold text-red-600">${formatCurrency(d.amount)}</span>
+        <div class="bg-white p-2.5 rounded-xl border border-red-100 flex justify-between items-center gap-2">
+            <div class="min-w-0">
+                <div class="text-sm font-bold text-gray-800 truncate">${escapeHtml(d.student_name)}</div>
+                <div class="text-[11px] text-gray-400">${escapeHtml(d.subject || 'Урок')} • ${d.date ? new Date(d.date).toLocaleDateString() : ''}</div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+                <span class="text-sm font-bold text-red-600">${formatCurrency(d.amount)}</span>
+                <button type="button" onclick="payDebtFromWeb(${d.id})" class="px-2.5 py-1 bg-green-50 hover:bg-green-100 text-green-700 rounded-lg text-xs font-bold transition">💰 Оплачено</button>
+            </div>
         </div>
     `).join('');
+}
+
+window.payDebtFromWeb = async (id) => {
+    if (!confirm('Отметить долг как оплаченный и начислить доход?')) return;
+    try {
+        await API.students.payDebt(id);
+        await Promise.all([loadDebts(), refreshFinanceData()]);
+    } catch (e) {
+        console.error('Pay debt error:', e);
+        alert('Ошибка оплаты долга');
+    }
+};
+
+// --- ПЕРЕВОДЫ, ДЕПОЗИТЫ И СВЕРКА БАЛАНСА ---
+function getAccountNames() {
+    const names = new Set(['Основной']);
+    Object.keys(STATE.balances || {}).forEach(k => names.add(k));
+    (STATE.accounts || []).forEach(a => { if (a.name) names.add(a.name); });
+    return Array.from(names);
+}
+
+function openTransferModal() {
+    const modal = document.getElementById('modal-transfer');
+    const form = document.getElementById('form-transfer');
+    const accounts = getAccountNames();
+    const opts = accounts.map(a => `<option value="${escapeHtml(a)}">${escapeHtml(a)}</option>`).join('');
+    form.reset();
+    form.sourceAccount.innerHTML = opts;
+    form.targetAccount.innerHTML = opts;
+    if (accounts.length > 1) form.targetAccount.value = accounts[1];
+    form.date.value = formatDateISO(new Date());
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+}
+
+async function handleTransferSubmit(e) {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(e.target).entries());
+    try {
+        await API.finance.transfer(data);
+        closeAllModals();
+        await refreshFinanceData();
+    } catch (err) {
+        alert(err.message || 'Ошибка перевода');
+    }
+}
+
+function openDepositModal() {
+    const modal = document.getElementById('modal-deposit');
+    const form = document.getElementById('form-deposit');
+    form.reset();
+    form.fromMain.checked = true;
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+}
+
+async function handleDepositSubmit(e) {
+    e.preventDefault();
+    const form = e.target;
+    const data = Object.fromEntries(new FormData(form).entries());
+    data.fromMain = form.fromMain.checked;
+    try {
+        await API.finance.createDeposit(data);
+        closeAllModals();
+        await refreshFinanceData();
+    } catch (err) {
+        alert(err.message || 'Ошибка создания депозита');
+    }
+}
+
+function openReconcileModal() {
+    const modal = document.getElementById('modal-reconcile');
+    const form = document.getElementById('form-reconcile');
+    const accounts = getAccountNames();
+    form.reset();
+    form.account.innerHTML = accounts.map(a => `<option value="${escapeHtml(a)}">${escapeHtml(a)}</option>`).join('');
+    updateReconcilePreview();
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+}
+
+function updateReconcilePreview() {
+    const acc = document.getElementById('reconcile-account')?.value;
+    const current = (STATE.balances && acc) ? (STATE.balances[acc] || 0) : 0;
+    const el = document.getElementById('reconcile-current');
+    if (el) el.textContent = formatCurrency(current);
+    const input = document.querySelector('#form-reconcile input[name="actualBalance"]');
+    if (input) input.value = current;
+}
+
+async function handleReconcileSubmit(e) {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(e.target).entries());
+    try {
+        await API.finance.reconcileBalance(data);
+        closeAllModals();
+        await refreshFinanceData();
+    } catch (err) {
+        alert(err.message || 'Ошибка сверки баланса');
+    }
+}
+
+// --- КАТЕГОРИИ И КЛЮЧЕВЫЕ СЛОВА ---
+async function openCategoriesModal() {
+    const modal = document.getElementById('modal-categories');
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+    await loadCategoriesManager();
+}
+
+async function loadCategoriesManager() {
+    const [catsData, keywords] = await Promise.all([
+        API.finance.getCategories(),
+        API.finance.getKeywords().catch(() => [])
+    ]);
+    const renderCatList = (items, type) => (items || []).map(c => `
+        <div class="flex items-center justify-between gap-2 px-3 py-2 bg-gray-50 rounded-xl border border-gray-100">
+            <span class="text-sm font-medium text-gray-800 truncate">${escapeHtml(c)}</span>
+            <div class="flex gap-1.5 shrink-0">
+                <button type="button" class="js-cat-rename px-2 py-1 bg-white hover:bg-blue-50 text-blue-600 rounded-lg text-xs font-bold border border-gray-200" data-name="${escapeHtml(c)}" data-type="${type}">✎</button>
+                <button type="button" class="js-cat-del px-2 py-1 bg-white hover:bg-red-50 text-red-500 rounded-lg text-xs font-bold border border-gray-200" data-name="${escapeHtml(c)}" data-type="${type}">×</button>
+            </div>
+        </div>
+    `).join('') || '<div class="text-xs text-gray-400">Пусто</div>';
+
+    document.getElementById('cat-mgr-expense').innerHTML = renderCatList(catsData.expense || [], 'expense');
+    document.getElementById('cat-mgr-income').innerHTML = renderCatList(catsData.income || [], 'income');
+
+    document.getElementById('keywords-mgr-list').innerHTML = keywords.length ? keywords.map(k => `
+        <span class="inline-flex items-center gap-1.5 px-2.5 py-1 bg-gray-100 rounded-xl text-xs">
+            <span class="font-bold text-gray-800">${escapeHtml(k.keyword)}</span>
+            <span class="text-gray-400">→</span>
+            <span class="text-blue-600 font-bold">${escapeHtml(k.category)}</span>
+            <button type="button" class="js-kw-del text-red-400 hover:text-red-600 font-bold ml-1" data-keyword="${escapeHtml(k.keyword)}">×</button>
+        </span>
+    `).join('') : '<div class="text-xs text-gray-400">Ключевых слов пока нет</div>';
+}
+
+async function handleAddCategorySubmit(e) {
+    e.preventDefault();
+    const data = Object.fromEntries(new FormData(e.target).entries());
+    try {
+        await API.finance.addCategory(data);
+        e.target.reset();
+        await Promise.all([loadCategoriesManager(), refreshFinanceData()]);
+    } catch (err) {
+        alert(err.message || 'Ошибка добавления категории');
+    }
+}
+
+async function handleCategoriesModalClick(e) {
+    const renameBtn = e.target.closest('.js-cat-rename');
+    if (renameBtn) {
+        const oldName = renameBtn.dataset.name;
+        const type = renameBtn.dataset.type;
+        const newName = prompt(`Новое название для «${oldName}»:`, oldName);
+        if (!newName || newName.trim() === oldName) return;
+        await API.finance.renameCategory({ oldName, newName: newName.trim(), type });
+        await Promise.all([loadCategoriesManager(), refreshFinanceData()]);
+        return;
+    }
+
+    const delBtn = e.target.closest('.js-cat-del');
+    if (delBtn) {
+        const name = delBtn.dataset.name;
+        const type = delBtn.dataset.type;
+        if (!confirm(`Удалить категорию «${name}»?`)) return;
+        await API.finance.deleteCategory({ name, type });
+        await Promise.all([loadCategoriesManager(), refreshFinanceData()]);
+        return;
+    }
+
+    const kwBtn = e.target.closest('.js-kw-del');
+    if (kwBtn) {
+        await API.finance.deleteKeyword(kwBtn.dataset.keyword);
+        await loadCategoriesManager();
+    }
+}
+
+// --- УПРАВЛЕНИЕ ЧЕКАМИ ---
+async function openReceiptsModal() {
+    const modal = document.getElementById('modal-receipts');
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+    await loadReceiptsManager();
+}
+
+async function loadReceiptsManager() {
+    const container = document.getElementById('receipts-mgr-list');
+    container.innerHTML = '<div class="text-center py-8 text-gray-400 text-sm">Загрузка...</div>';
+    try {
+        const receipts = await API.finance.getReceipts();
+        if (!receipts.length) {
+            container.innerHTML = '<div class="text-center py-10 text-gray-400">Чеков пока нет</div>';
+            return;
+        }
+        container.innerHTML = receipts.map(r => `
+            <div class="border border-gray-200 rounded-2xl p-4 bg-gray-50/60 space-y-3" data-receipt-card="${r.id}">
+                <div class="flex flex-wrap justify-between items-start gap-3">
+                    <div>
+                        <div class="font-bold text-gray-900">🧾 Чек #${r.id} — ${escapeHtml(r.display_shop || 'Магазин')}</div>
+                        <div class="text-xs text-gray-500">
+                            Оригинал: ${escapeHtml(r.shop_name || '—')} • Позиций: ${r.items.length} • Итого: <b>${formatCurrency(r.total_sum || 0)}</b>
+                        </div>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        ${r.has_receipt_photo ? `<button type="button" class="js-rm-photo px-3 py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 rounded-xl text-xs font-bold" data-receipt-id="${r.id}">📷 Фото</button>` : ''}
+                        <button type="button" class="js-rm-del px-3 py-1.5 bg-red-50 hover:bg-red-100 text-red-600 rounded-xl text-xs font-bold" data-receipt-id="${r.id}">🗑 Удалить чек</button>
+                    </div>
+                </div>
+                <div class="flex flex-wrap gap-2 items-center">
+                    <input type="text" class="js-rm-alias border border-gray-200 bg-white rounded-xl px-3 py-1.5 text-xs flex-1 min-w-[180px]" value="${escapeHtml(r.brand_name || r.shop_name || '')}" placeholder="Алиас магазина (например, Magnum)">
+                    <button type="button" class="js-rm-save-alias px-3 py-1.5 bg-gray-800 hover:bg-gray-900 text-white rounded-xl text-xs font-bold" data-raw="${escapeHtml(r.shop_name || '')}">Сохранить название</button>
+                    <input type="date" class="js-rm-date border border-gray-200 bg-white rounded-xl px-3 py-1.5 text-xs font-bold" value="${escapeHtml(String(r.date || '').slice(0, 10))}">
+                    <button type="button" class="js-rm-save-date px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold" data-receipt-id="${r.id}">Сменить дату</button>
+                </div>
+                <div class="bg-white rounded-xl border border-gray-100 p-2.5 space-y-1 max-h-40 overflow-y-auto">
+                    ${r.items.length ? r.items.map(it => `
+                        <div class="flex justify-between text-xs gap-2">
+                            <span class="truncate text-gray-700"><b>${escapeHtml(it.category)}</b> — ${escapeHtml(it.comment || '')}</span>
+                            <span class="font-bold text-gray-900 shrink-0">${formatCurrency(it.amount)}</span>
+                        </div>
+                    `).join('') : '<div class="text-xs text-gray-400">Связанные позиции не найдены</div>'}
+                </div>
+            </div>
+        `).join('');
+    } catch (e) {
+        console.error(e);
+        container.innerHTML = '<div class="text-center py-8 text-red-500 text-sm">Ошибка загрузки чеков</div>';
+    }
+}
+
+async function handleReceiptsManagerClick(e) {
+    const photoBtn = e.target.closest('.js-rm-photo');
+    if (photoBtn) {
+        openReceiptPhotoZoom(photoBtn.dataset.receiptId);
+        return;
+    }
+
+    const aliasBtn = e.target.closest('.js-rm-save-alias');
+    if (aliasBtn) {
+        const card = aliasBtn.closest('[data-receipt-card]');
+        const raw = aliasBtn.dataset.raw;
+        const brand = card?.querySelector('.js-rm-alias')?.value?.trim();
+        if (!raw || !brand) return alert('Введите название магазина');
+        await API.finance.saveShopAlias(raw, brand);
+        await Promise.all([loadReceiptsManager(), loadShopAnalytics()]);
+        return;
+    }
+
+    const dateBtn = e.target.closest('.js-rm-save-date');
+    if (dateBtn) {
+        const card = dateBtn.closest('[data-receipt-card]');
+        const newDate = card?.querySelector('.js-rm-date')?.value;
+        if (!newDate) return alert('Укажите дату');
+        await API.finance.updateReceiptDate(dateBtn.dataset.receiptId, newDate);
+        await Promise.all([loadReceiptsManager(), refreshFinanceData()]);
+        return;
+    }
+
+    const delBtn = e.target.closest('.js-rm-del');
+    if (delBtn) {
+        if (!confirm('Удалить этот чек и все его позиции из транзакций?')) return;
+        await API.finance.deleteReceipt(delBtn.dataset.receiptId);
+        await Promise.all([loadReceiptsManager(), refreshFinanceData()]);
+    }
 }
 
 async function initCalendar() {
