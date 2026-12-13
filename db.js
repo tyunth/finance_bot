@@ -277,7 +277,80 @@ function initializeTables() {
                 db.run("INSERT OR REPLACE INTO settings (key, value) VALUES ('admin_modules_editable_v1', '1')");
             });
         });
+
+        // Одноразовая миграция категорий расходов:
+        // "Интернет" -> "Коммуналка" в транзакциях/ключевых словах, замена кнопки "Интернет" на "Маркетплейсы",
+        // и перенос всех расходов с комментарием "пиндодо" в "Маркетплейсы"
+        migrateExpenseCategoriesToMarketplaces().catch(e => {
+            console.error('Ошибка миграции категорий (Интернет -> Коммуналка, Пиндодо -> Маркетплейсы):', e);
+        });
     });
+}
+
+async function migrateExpenseCategoriesToMarketplaces() {
+    const done = await getSetting('migrate_cats_marketplaces_v1', null);
+    if (done === '1') return;
+
+    const now = new Date().toISOString();
+
+    // 1. Заменяем "Интернет" на "Маркетплейсы" в категориях (или удаляем дубль, если "Маркетплейсы" уже есть)
+    const internetCats = await dbAll("SELECT id, user_id FROM categories WHERE type = 'expense' AND name = 'Интернет'");
+    for (const row of internetCats) {
+        const hasMp = await dbGet(
+            "SELECT id FROM categories WHERE user_id = ? AND type = 'expense' AND name = 'Маркетплейсы'",
+            [row.user_id]
+        );
+        if (hasMp) {
+            await dbRun("DELETE FROM categories WHERE id = ?", [row.id]);
+        } else {
+            await dbRun("UPDATE categories SET name = 'Маркетплейсы' WHERE id = ?", [row.id]);
+        }
+    }
+
+    // Если у кого-то из пользователей категории расходов есть, но "Интернет" не было — добавим "Маркетплейсы"
+    const expenseUsers = await dbAll("SELECT DISTINCT user_id FROM categories WHERE type = 'expense' AND user_id IS NOT NULL");
+    for (const u of expenseUsers) {
+        const hasMp = await dbGet(
+            "SELECT id FROM categories WHERE user_id = ? AND type = 'expense' AND name = 'Маркетплейсы'",
+            [u.user_id]
+        );
+        if (!hasMp) {
+            await dbRun(
+                "INSERT INTO categories (user_id, name, type, created_at) VALUES (?, 'Маркетплейсы', 'expense', ?)",
+                [u.user_id, now]
+            );
+        }
+    }
+
+    // 2. Переносим все расходы "Интернет" в "Коммуналка"
+    await dbRun(
+        "UPDATE transactions SET category = 'Коммуналка', tag = 'Обязательные' WHERE type = 'expense' AND category = 'Интернет'"
+    );
+
+    // 3. Переносим все расходы с комментарием "пиндодо" (в любом регистре) в "Маркетплейсы"
+    const allExpenses = await dbAll(
+        "SELECT id, comment FROM transactions WHERE type = 'expense' AND comment IS NOT NULL"
+    );
+    for (const tx of allExpenses) {
+        if (String(tx.comment).toLowerCase().includes('пиндодо')) {
+            await dbRun(
+                "UPDATE transactions SET category = 'Маркетплейсы', tag = 'Товары' WHERE id = ?",
+                [tx.id]
+            );
+        }
+    }
+
+    // 4. Обновляем обученные ключевые слова
+    await dbRun("UPDATE keywords SET category = 'Коммуналка' WHERE category = 'Интернет'");
+    const allKeywords = await dbAll("SELECT keyword FROM keywords WHERE keyword IS NOT NULL");
+    for (const kw of allKeywords) {
+        if (String(kw.keyword).toLowerCase().includes('пиндодо')) {
+            await dbRun("UPDATE keywords SET category = 'Маркетплейсы' WHERE keyword = ?", [kw.keyword]);
+        }
+    }
+
+    await setSetting('migrate_cats_marketplaces_v1', '1');
+    console.log('✅ Миграция категорий (Интернет -> Коммуналка, Пиндодо -> Маркетплейсы) завершена.');
 }
 
 // Обертки
