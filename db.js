@@ -152,17 +152,6 @@ function initializeTables() {
             date TEXT
         )`);
 
-        db.run(`CREATE TABLE IF NOT EXISTS files (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            user_id INTEGER,
-            filename TEXT, -- уникальное имя файла на сервере
-            original_name TEXT, -- оригинальное имя файла
-            upload_date TEXT,
-            file_path TEXT -- путь к файлу
-        )`);
-
-
-
         // Таблица настроек (Ключ - Значение)
         db.run(`CREATE TABLE IF NOT EXISTS settings (
         key TEXT PRIMARY KEY,

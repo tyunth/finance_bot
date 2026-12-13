@@ -15,7 +15,6 @@ const systemRoutes = require('./modules/system/system.routes');
 const shoppingRoutes = require('./modules/shopping/shopping.routes');
 const utilitiesRoutes = require('./modules/utilities/utilities.routes');
 const todosRoutes = require('./modules/todos/todos.routes');
-const filesRoutes = require('./modules/files/files.routes');
 
 const app = express();
 const HOST = '127.0.0.1';
@@ -42,15 +41,6 @@ app.use(express.static(path.join(__dirname, 'public')));
 app.use('/auth', authRoutes);
 app.use('/ha', require('./modules/home/home.routes'));
 
-// Открытое скачивание конкретного файла по ID (для ссылок из Telegram-бота)
-const filesRoutesPublic = require('./modules/files/files.routes');
-const publicFileDownload = (req, res, next) => {
-    if (!/^\d+$/.test(req.params.id)) return next();
-    return filesRoutesPublic.downloadFileHandler(req, res, next);
-};
-app.get('/files/:id', publicFileDownload);
-app.get('/budzet/files/:id', publicFileDownload);
-
 // Открытый маршрут для конфига (без авторизации)
 app.get('/config', (req, res) => {
     res.json({ calendarId: process.env.GOOGLE_CALENDAR_ID, adminId: config.ADMIN_ID });
@@ -71,7 +61,6 @@ app.use('/', studentRoutes);   // Ловит /students, /debts
 app.use('/', shoppingRoutes);  // Ловит /shopping
 app.use('/', utilitiesRoutes); // Ловит /utilities
 app.use('/', todosRoutes);     // Ловит /todos
-app.use('/', filesRoutes);     // Файлы под /budzet/files
 
 // Для системных путей (/users/me, /settings) скорее всего тоже нужны полные пути
 // Если в system.routes.js написано router.get('/users/me'), то подключаем к корню:
@@ -81,7 +70,6 @@ app.use('/', systemRoutes);
 app.use('/budzet', financeRoutes);
 app.use('/budzet', studentRoutes);
 app.use('/budzet', systemRoutes);
-app.use('/budzet', filesRoutes);
 
 // Если вдруг внутри system.routes.js написано просто router.get('/me'), 
 // то для запроса /users/me нужно раскомментировать строку ниже, а верхнюю убрать:
