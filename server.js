@@ -44,8 +44,12 @@ app.use('/ha', require('./modules/home/home.routes'));
 
 // Открытое скачивание конкретного файла по ID (для ссылок из Telegram-бота)
 const filesRoutesPublic = require('./modules/files/files.routes');
-app.get('/files/:id(\\d+)', filesRoutesPublic.downloadFileHandler);
-app.get('/budzet/files/:id(\\d+)', filesRoutesPublic.downloadFileHandler);
+const publicFileDownload = (req, res, next) => {
+    if (!/^\d+$/.test(req.params.id)) return next();
+    return filesRoutesPublic.downloadFileHandler(req, res, next);
+};
+app.get('/files/:id', publicFileDownload);
+app.get('/budzet/files/:id', publicFileDownload);
 
 // Открытый маршрут для конфига (без авторизации)
 app.get('/config', (req, res) => {
