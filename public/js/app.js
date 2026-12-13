@@ -10,6 +10,7 @@ let STATE = {
     charts: {},
     shopping: [],
     words: [],
+    utilities: { readings: [], tariffs: [] },
     me: { role: 'user', modules: 'all' },
     balances: {},
     receiptPhotoUrls: {}
@@ -160,12 +161,19 @@ function setupEventListeners() {
 
     // Коммуналка
     document.getElementById('utility-bulk-form')?.addEventListener('submit', handleUtilitySubmit);
-    document.getElementById('utility-bulk-form')?.addEventListener('input', calculateUtilityTotal);
-    const hotInput = document.getElementById('val-water-hot');
-    if (hotInput) hotInput.addEventListener('input', (e) => { 
-        const heatInput = document.getElementById('val-heat-hot');
-        if(heatInput) heatInput.value = e.target.value; 
-    });
+    document.getElementById('utility-bulk-form')?.addEventListener('input', handleUtilityFormInput);
+    document.getElementById('util-month')?.addEventListener('change', () => onUtilityMonthChanged(true));
+    document.getElementById('util-prev-month')?.addEventListener('click', () => shiftUtilityMonth(-1));
+    document.getElementById('util-next-month')?.addEventListener('click', () => shiftUtilityMonth(1));
+    document.getElementById('util-tariff-select')?.addEventListener('change', onUtilityTariffChanged);
+    document.getElementById('util-chart-mode')?.addEventListener('change', renderUtilityChart);
+    document.getElementById('util-chart-service')?.addEventListener('change', renderUtilityServiceChart);
+    document.getElementById('util-chart-metric')?.addEventListener('change', renderUtilityServiceChart);
+    document.getElementById('btn-open-util-tariffs')?.addEventListener('click', openUtilityTariffsModal);
+    document.getElementById('form-utility-tariff')?.addEventListener('submit', handleUtilityTariffSubmit);
+    document.getElementById('btn-reset-util-tariff')?.addEventListener('click', resetUtilityTariffForm);
+    document.getElementById('util-tariffs-list')?.addEventListener('click', handleUtilityTariffsListClick);
+    document.getElementById('utility-list')?.addEventListener('click', handleUtilityTableClick);
 
     // Ученики
     document.getElementById('form-student')?.addEventListener('submit', handleStudentSubmit);
@@ -605,56 +613,422 @@ function renderTopExpenses(data) {
 }
 
 // --- UTILITIES (КОММУНАЛКА) ---
-async function loadUtilities() {
-    const list = await API.utilities.getAll();
-    renderUtilityTable(list);
-    renderUtilityChart(list);
-    
-    // Предзаполнение последними данными
-    const defaults = {};
-    list.forEach(i => { if (!defaults[i.service]) defaults[i.service] = i.amount; });
-    document.querySelectorAll('.util-amount-input').forEach(inp => {
-        if(!inp.value && defaults[inp.dataset.service]) inp.value = defaults[inp.dataset.service];
+const UTIL_FIXED_SERVICES = ['Горгаз', 'Мусор', 'ОСИ Управление', 'ОСИ Накопление', 'Казахтелеком', 'Домофон'];
+
+function shiftMonthStr(monthStr, delta) {
+    const [y, m] = String(monthStr).split('-').map(Number);
+    if (!y || !m) return monthStr;
+    const d = new Date(y, m - 1 + delta, 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+function getLatestReadingBefore(service, beforeMonth) {
+    const rows = (STATE.utilities?.readings || [])
+        .filter(r => r.service === service && r.date && r.date < beforeMonth)
+        .sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    return rows[0] || null;
+}
+
+function getSelectedUtilityTariff() {
+    const tariffs = STATE.utilities?.tariffs || [];
+    const sel = document.getElementById('util-tariff-select');
+    const selectedId = sel ? parseInt(sel.value) : null;
+    return tariffs.find(t => t.id === selectedId) || tariffs[0] || null;
+}
+
+function pickDefaultTariffForMonth(monthStr) {
+    const tariffs = STATE.utilities?.tariffs || [];
+    if (!tariffs.length) return null;
+    const sorted = [...tariffs].sort((a, b) => String(b.effective_from || '').localeCompare(String(a.effective_from || '')));
+    return sorted.find(t => !t.effective_from || t.effective_from <= monthStr) || sorted[sorted.length - 1];
+}
+
+function renderUtilityTariffSelect(monthStr, forcedTariffId = null) {
+    const sel = document.getElementById('util-tariff-select');
+    if (!sel) return;
+    const tariffs = STATE.utilities?.tariffs || [];
+    if (!tariffs.length) {
+        sel.innerHTML = '<option value="">Без тарифа (настройте справа)</option>';
+        return;
+    }
+    sel.innerHTML = tariffs.map(t =>
+        `<option value="${t.id}">${escapeHtml(t.name)}${t.effective_from ? ` (с ${escapeHtml(t.effective_from)})` : ''}</option>`
+    ).join('');
+
+    if (forcedTariffId && tariffs.some(t => t.id == forcedTariffId)) {
+        sel.value = String(forcedTariffId);
+    } else {
+        const def = pickDefaultTariffForMonth(monthStr);
+        if (def) sel.value = String(def.id);
+    }
+}
+
+function applyFixedFromTariff(tariff) {
+    const fixed = tariff?.fixed || {};
+    document.querySelectorAll('.util-fixed-input').forEach(inp => {
+        const srv = inp.dataset.service;
+        inp.value = fixed[srv] !== undefined ? fixed[srv] : '';
     });
-    calculateUtilityTotal();
-    
-    const now = new Date();
-    document.getElementById('util-month').value = `${now.getFullYear()}-${String(now.getMonth()+1).padStart(2,'0')}`;
 }
 
-function renderUtilityTable(list) {
+function hydrateUtilityFormForMonth(monthStr) {
+    const readings = (STATE.utilities?.readings || []).filter(r => r.date === monthStr);
+    const byService = new Map(readings.map(r => [r.service, r]));
+
+    const lightEl = document.getElementById('val-light-read');
+    const lightAmtEl = document.getElementById('val-light-amount');
+    const coldEl = document.getElementById('val-water-cold');
+    const hotEl = document.getElementById('val-water-hot');
+    const waterAmtEl = document.getElementById('val-water-amount');
+    const ptsAmtEl = document.getElementById('val-pts-amount');
+    const ptsCommentEl = document.getElementById('val-pts-comment');
+
+    [lightAmtEl, waterAmtEl].forEach(el => { if (el) el.dataset.manualOverride = '0'; });
+
+    const savedTariffId = readings.find(r => r.tariff_id)?.tariff_id || null;
+    renderUtilityTariffSelect(monthStr, savedTariffId);
+    const tariff = getSelectedUtilityTariff();
+
+    const lightRow = byService.get('СК РЭК');
+    if (lightEl) lightEl.value = (lightRow && lightRow.reading) ? lightRow.reading : '';
+    if (lightAmtEl) {
+        lightAmtEl.value = (lightRow && parseFloat(lightRow.amount) > 0) ? parseFloat(lightRow.amount) : '';
+        if (lightRow && parseFloat(lightRow.amount) > 0) lightAmtEl.dataset.manualOverride = '1';
+    }
+
+    const waterRow = byService.get('Кызылжар су');
+    if (coldEl) coldEl.value = (waterRow && waterRow.reading_cold !== null && waterRow.reading_cold !== undefined) ? waterRow.reading_cold : '';
+    if (hotEl) hotEl.value = (waterRow && waterRow.reading_hot !== null && waterRow.reading_hot !== undefined) ? waterRow.reading_hot : '';
+    if (waterAmtEl) {
+        waterAmtEl.value = (waterRow && parseFloat(waterRow.amount) > 0) ? parseFloat(waterRow.amount) : '';
+        if (waterRow && parseFloat(waterRow.amount) > 0) waterAmtEl.dataset.manualOverride = '1';
+    }
+
+    const ptsRow = byService.get('ПТС');
+    if (ptsAmtEl) ptsAmtEl.value = (ptsRow && parseFloat(ptsRow.amount) > 0) ? parseFloat(ptsRow.amount) : '';
+    if (ptsCommentEl) ptsCommentEl.value = ptsRow?.comment || '';
+
+    applyFixedFromTariff(tariff);
+    if (readings.length > 0) {
+        document.querySelectorAll('.util-fixed-input').forEach(inp => {
+            const row = byService.get(inp.dataset.service);
+            if (row) inp.value = parseFloat(row.amount) || 0;
+        });
+    }
+
+    recalcUtilityMeters();
+}
+
+function recalcUtilityMeters() {
+    const monthStr = document.getElementById('util-month')?.value || '';
+    const tariff = getSelectedUtilityTariff();
+
+    // 1. Свет
+    const prevLight = getLatestReadingBefore('СК РЭК', monthStr);
+    const prevLightVal = prevLight && prevLight.reading ? parseFloat(prevLight.reading) : null;
+    document.getElementById('util-light-prev-info').textContent =
+        prevLightVal !== null ? `Прошл. (${prevLight.date}): ${prevLightVal}` : 'Прошл.: нет';
+
+    const curLightStr = document.getElementById('val-light-read')?.value;
+    const curLight = curLightStr !== '' ? parseFloat(curLightStr) : null;
+    const lightAmtEl = document.getElementById('val-light-amount');
+    let lightCons = null;
+    let lightCalc = null;
+    const lightRate = tariff ? (parseFloat(tariff.light_rate) || 0) : 0;
+
+    if (curLight !== null && prevLightVal !== null && curLight >= prevLightVal) {
+        lightCons = Math.round((curLight - prevLightVal) * 100) / 100;
+        if (lightRate > 0) lightCalc = Math.round(lightCons * lightRate);
+    }
+    if (lightAmtEl && lightAmtEl.dataset.manualOverride !== '1') {
+        lightAmtEl.value = lightCalc !== null ? lightCalc : '';
+    }
+    const lightFact = parseFloat(lightAmtEl?.value) || 0;
+    const lightDiff = (lightCalc !== null && lightFact > 0) ? Math.round(lightFact - lightCalc) : 0;
+    document.getElementById('util-light-calc-info').innerHTML =
+        `Расход: <b>${lightCons !== null ? `${lightCons} кВт·ч` : '—'}</b> • Тариф: ${lightRate || '—'} ₸ • Расчёт: <b>${lightCalc !== null ? formatCurrency(lightCalc) : '—'}</b>` +
+        (lightDiff !== 0 ? ` <span class="ml-1 px-1.5 py-0.5 rounded bg-yellow-200 text-yellow-900 font-bold">(${lightDiff > 0 ? '+' : ''}${lightDiff} ₸)</span>` : '');
+
+    // 2. Вода
+    const prevWater = getLatestReadingBefore('Кызылжар су', monthStr);
+    const prevCold = (prevWater && prevWater.reading_cold !== null && prevWater.reading_cold !== undefined) ? parseFloat(prevWater.reading_cold) : null;
+    const prevHot = (prevWater && prevWater.reading_hot !== null && prevWater.reading_hot !== undefined) ? parseFloat(prevWater.reading_hot) : null;
+    document.getElementById('util-water-prev-info').textContent =
+        (prevCold !== null || prevHot !== null)
+            ? `Прошл. (${prevWater.date}): Х=${prevCold ?? '—'} Г=${prevHot ?? '—'}`
+            : 'Прошл.: нет';
+
+    const curColdStr = document.getElementById('val-water-cold')?.value;
+    const curHotStr = document.getElementById('val-water-hot')?.value;
+    const curCold = curColdStr !== '' ? parseFloat(curColdStr) : null;
+    const curHot = curHotStr !== '' ? parseFloat(curHotStr) : null;
+
+    let consCold = (curCold !== null && prevCold !== null && curCold >= prevCold) ? Math.round((curCold - prevCold) * 100) / 100 : null;
+    let consHot = (curHot !== null && prevHot !== null && curHot >= prevHot) ? Math.round((curHot - prevHot) * 100) / 100 : null;
+    let waterCalc = null;
+
+    if (tariff && (consCold !== null || consHot !== null)) {
+        const dc = consCold || 0;
+        const dh = consHot || 0;
+        const rc = parseFloat(tariff.water_cold_rate) || 0;
+        const rh = parseFloat(tariff.water_hot_rate) || 0;
+        const rs = parseFloat(tariff.water_sewer_rate) || 0;
+        const calc = dc * rc + dh * rh + (dc + dh) * rs;
+        if (calc > 0) waterCalc = Math.round(calc);
+    }
+
+    const waterAmtEl = document.getElementById('val-water-amount');
+    if (waterAmtEl && waterAmtEl.dataset.manualOverride !== '1') {
+        waterAmtEl.value = waterCalc !== null ? waterCalc : '';
+    }
+    const waterFact = parseFloat(waterAmtEl?.value) || 0;
+    const waterDiff = (waterCalc !== null && waterFact > 0) ? Math.round(waterFact - waterCalc) : 0;
+    document.getElementById('util-water-calc-info').innerHTML =
+        `Расход: <b>Х=${consCold !== null ? consCold : '—'}, Г=${consHot !== null ? consHot : '—'} м³</b> • Расчёт: <b>${waterCalc !== null ? formatCurrency(waterCalc) : '—'}</b>` +
+        (waterDiff !== 0 ? ` <span class="ml-1 px-1.5 py-0.5 rounded bg-blue-200 text-blue-900 font-bold">(${waterDiff > 0 ? '+' : ''}${waterDiff} ₸)</span>` : '');
+
+    // 3. ПТС (предыдущий месяц справочно)
+    const prevPts = getLatestReadingBefore('ПТС', monthStr);
+    document.getElementById('util-pts-prev-info').textContent =
+        prevPts ? `Прошл. (${prevPts.date}): ${formatCurrency(parseFloat(prevPts.amount) || 0)}` : 'Прошл.: нет';
+
+    calculateUtilityTotal(lightCalc, waterCalc);
+}
+
+function handleUtilityFormInput(e) {
+    if (e.target.id === 'val-light-amount' || e.target.id === 'val-water-amount') {
+        e.target.dataset.manualOverride = e.target.value !== '' ? '1' : '0';
+    }
+    if (['val-light-read', 'val-water-cold', 'val-water-hot', 'val-light-amount', 'val-water-amount'].includes(e.target.id)) {
+        recalcUtilityMeters();
+    } else {
+        calculateUtilityTotal();
+    }
+}
+
+function onUtilityMonthChanged(focusLight = false) {
+    const monthStr = document.getElementById('util-month')?.value;
+    if (!monthStr) return;
+    hydrateUtilityFormForMonth(monthStr);
+    if (focusLight) document.getElementById('val-light-read')?.focus();
+}
+
+function shiftUtilityMonth(delta) {
+    const monthEl = document.getElementById('util-month');
+    if (!monthEl || !monthEl.value) return;
+    monthEl.value = shiftMonthStr(monthEl.value, delta);
+    onUtilityMonthChanged(true);
+}
+
+function onUtilityTariffChanged() {
+    const tariff = getSelectedUtilityTariff();
+    applyFixedFromTariff(tariff);
+    const lightAmtEl = document.getElementById('val-light-amount');
+    const waterAmtEl = document.getElementById('val-water-amount');
+    if (lightAmtEl) lightAmtEl.dataset.manualOverride = '0';
+    if (waterAmtEl) waterAmtEl.dataset.manualOverride = '0';
+    recalcUtilityMeters();
+}
+
+function calculateUtilityTotal(lightCalcArg = null, waterCalcArg = null) {
+    let total = 0;
+    let fixedTotal = 0;
+    document.querySelectorAll('.util-amount-input').forEach(inp => {
+        const val = parseFloat(inp.value) || 0;
+        total += val;
+        if (inp.classList.contains('util-fixed-input')) fixedTotal += val;
+    });
+    document.getElementById('total-util-sum').textContent = formatCurrency(total);
+    const fixedPreview = document.getElementById('util-fixed-sum-preview');
+    if (fixedPreview) fixedPreview.textContent = formatCurrency(fixedTotal);
+
+    const diffEl = document.getElementById('total-util-calc-diff');
+    if (diffEl && (lightCalcArg !== null || waterCalcArg !== null)) {
+        const ptsVal = parseFloat(document.getElementById('val-pts-amount')?.value) || 0;
+        const expected = (lightCalcArg ?? (parseFloat(document.getElementById('val-light-amount')?.value) || 0))
+            + (waterCalcArg ?? (parseFloat(document.getElementById('val-water-amount')?.value) || 0))
+            + ptsVal + fixedTotal;
+        const diff = Math.round(total - expected);
+        diffEl.textContent = diff !== 0 ? `Расхождение с тарифом: ${diff > 0 ? '+' : ''}${formatCurrency(diff)}` : 'Совпадает с расчётом по тарифу';
+        diffEl.className = `text-xs font-bold ${diff !== 0 ? 'text-amber-600' : 'text-green-600'}`;
+    } else if (diffEl) {
+        diffEl.textContent = '';
+    }
+}
+
+async function loadUtilities(preferredMonth = null) {
+    const res = await API.utilities.getAll();
+    const readings = Array.isArray(res) ? res : (res.readings || []);
+    const tariffs = Array.isArray(res) ? [] : (res.tariffs || []);
+    STATE.utilities = { readings, tariffs };
+
+    const monthEl = document.getElementById('util-month');
+    if (preferredMonth) {
+        monthEl.value = preferredMonth;
+    } else if (!monthEl.value) {
+        const now = new Date();
+        monthEl.value = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    }
+
+    hydrateUtilityFormForMonth(monthEl.value);
+    renderUtilityKPIs();
+    renderUtilityTable();
+    renderUtilityChart();
+    renderUtilityServiceChart();
+}
+
+function getUtilityMonthlyTotals() {
+    const map = {};
+    (STATE.utilities?.readings || []).forEach(r => {
+        if (!r.date) return;
+        if (!map[r.date]) map[r.date] = { date: r.date, total: 0, calcTotal: 0, byService: {} };
+        const amt = parseFloat(r.amount) || 0;
+        map[r.date].total += amt;
+        map[r.date].calcTotal += (r.calculated_amount !== null && r.calculated_amount !== undefined) ? parseFloat(r.calculated_amount) : amt;
+        map[r.date].byService[r.service] = r;
+    });
+    return Object.values(map).sort((a, b) => b.date.localeCompare(a.date));
+}
+
+function renderUtilityKPIs() {
+    const months = getUtilityMonthlyTotals();
+    const latestEl = document.getElementById('util-kpi-latest');
+    const latestLabelEl = document.getElementById('util-kpi-latest-label');
+    const momEl = document.getElementById('util-kpi-mom');
+    const yoyEl = document.getElementById('util-kpi-yoy');
+
+    if (!months.length) {
+        if (latestEl) latestEl.textContent = '0';
+        if (latestLabelEl) latestLabelEl.textContent = 'Нет данных';
+        if (momEl) momEl.textContent = '—';
+        if (yoyEl) yoyEl.textContent = '—';
+        return;
+    }
+
+    const latest = months[0];
+    latestEl.textContent = formatCurrency(latest.total);
+    latestLabelEl.textContent = latest.date;
+
+    const prevMonth = months.find(m => m.date === shiftMonthStr(latest.date, -1)) || months[1];
+    if (prevMonth && prevMonth.total > 0) {
+        const diff = latest.total - prevMonth.total;
+        const pct = ((diff / prevMonth.total) * 100).toFixed(1);
+        momEl.textContent = `${diff >= 0 ? '+' : ''}${formatCurrency(diff)} (${diff >= 0 ? '+' : ''}${pct}%)`;
+        momEl.className = `text-lg font-extrabold mt-1 ${diff > 0 ? 'text-red-500' : 'text-green-600'}`;
+    } else {
+        momEl.textContent = '—';
+        momEl.className = 'text-xl font-extrabold text-gray-900 mt-1';
+    }
+
+    const prevYearMonth = shiftMonthStr(latest.date, -12);
+    const prevYear = months.find(m => m.date === prevYearMonth);
+    if (prevYear && prevYear.total > 0) {
+        const diff = latest.total - prevYear.total;
+        const pct = ((diff / prevYear.total) * 100).toFixed(1);
+        yoyEl.textContent = `${diff >= 0 ? '+' : ''}${formatCurrency(diff)} (${diff >= 0 ? '+' : ''}${pct}%)`;
+        yoyEl.className = `text-lg font-extrabold mt-1 ${diff > 0 ? 'text-red-500' : 'text-green-600'}`;
+    } else {
+        yoyEl.textContent = '—';
+        yoyEl.className = 'text-xl font-extrabold text-gray-900 mt-1';
+    }
+}
+
+function renderUtilityTable() {
     const tbody = document.getElementById('utility-list');
-    tbody.innerHTML = list.map(i => `
-        <tr class="border-b hover:bg-gray-50">
-            <td class="px-4 py-3 text-xs text-gray-500">${i.date}</td>
-            <td class="px-4 py-3 font-medium text-gray-800">${i.service} ${i.reading ? `(${i.reading})` : ''}</td>
-            <td class="px-4 py-3 font-bold text-gray-900 text-right">${formatCurrency(i.amount)}</td>
-            <td class="px-4 py-3 text-right"><button onclick="deleteUtility(${i.id})" class="text-red-300 hover:text-red-500">×</button></td>
-        </tr>
-    `).join('');
+    const months = getUtilityMonthlyTotals();
+    const countEl = document.getElementById('util-months-count');
+    if (countEl) countEl.textContent = `${months.length} мес.`;
+
+    if (!months.length) {
+        tbody.innerHTML = '<tr><td colspan="7" class="px-4 py-8 text-center text-gray-400">Квитанций пока нет</td></tr>';
+        return;
+    }
+
+    tbody.innerHTML = months.map(m => {
+        const light = m.byService['СК РЭК'];
+        const water = m.byService['Кызылжар су'];
+        const pts = m.byService['ПТС'];
+        const fixedSum = UTIL_FIXED_SERVICES.reduce((acc, s) => acc + (parseFloat(m.byService[s]?.amount) || 0), 0);
+        const diff = Math.round(m.total - m.calcTotal);
+
+        const lightStr = light
+            ? `<b>${formatCurrency(parseFloat(light.amount) || 0)}</b><div class="text-[10px] text-gray-400">${light.reading || ''}${light.consumption ? ` (${light.consumption} кВт)` : ''}</div>`
+            : '—';
+        const waterStr = water
+            ? `<b>${formatCurrency(parseFloat(water.amount) || 0)}</b><div class="text-[10px] text-gray-400">${water.reading_cold ?? '—'}/${water.reading_hot ?? '—'}${(water.consumption_cold !== null || water.consumption_hot !== null) ? ` (${water.consumption_cold ?? 0}+${water.consumption_hot ?? 0})` : ''}</div>`
+            : '—';
+
+        return `
+            <tr class="hover:bg-blue-50/40 cursor-pointer transition js-util-row" data-month="${escapeHtml(m.date)}">
+                <td class="px-4 py-2.5 font-bold text-gray-800 whitespace-nowrap">${escapeHtml(m.date)}</td>
+                <td class="px-4 py-2.5">${lightStr}</td>
+                <td class="px-4 py-2.5">${waterStr}</td>
+                <td class="px-4 py-2.5 text-right font-medium">${pts ? formatCurrency(parseFloat(pts.amount) || 0) : '—'}</td>
+                <td class="px-4 py-2.5 text-right text-gray-500">${fixedSum > 0 ? formatCurrency(fixedSum) : '—'}</td>
+                <td class="px-4 py-2.5 text-right font-extrabold text-gray-900 whitespace-nowrap">
+                    ${formatCurrency(m.total)}
+                    ${Math.abs(diff) > 10 ? `<div class="text-[10px] ${diff > 0 ? 'text-amber-600' : 'text-blue-600'}">${diff > 0 ? '+' : ''}${diff} vs тариф</div>` : ''}
+                </td>
+                <td class="px-3 py-2.5 text-right">
+                    <button type="button" class="js-util-del-month text-red-300 hover:text-red-500 font-bold px-1.5" data-month="${escapeHtml(m.date)}" title="Удалить месяц">×</button>
+                </td>
+            </tr>
+        `;
+    }).join('');
 }
 
-function renderUtilityChart(list) {
+function renderUtilityChart() {
     const ctx = document.getElementById('chartUtilities');
-    if(!ctx) return;
-    
-    // Группировка по месяцам
+    if (!ctx) return;
+    const mode = document.getElementById('util-chart-mode')?.value || 'monthly_stacked';
+    const readings = STATE.utilities?.readings || [];
+
+    if (STATE.charts.util) STATE.charts.util.destroy();
+
+    if (mode === 'yoy_total') {
+        const monthNames = ['Янв', 'Фев', 'Мар', 'Апр', 'Май', 'Июн', 'Июл', 'Авг', 'Сен', 'Окт', 'Ноя', 'Дек'];
+        const byYear = {};
+        readings.forEach(r => {
+            if (!r.date) return;
+            const [y, m] = r.date.split('-');
+            const mIdx = parseInt(m) - 1;
+            if (!y || mIdx < 0 || mIdx > 11) return;
+            if (!byYear[y]) byYear[y] = new Array(12).fill(null);
+            byYear[y][mIdx] = (byYear[y][mIdx] || 0) + (parseFloat(r.amount) || 0);
+        });
+        const palette = ['#94a3b8', '#f59e0b', '#10b981', '#3b82f6', '#8b5cf6', '#ef4444'];
+        const datasets = Object.keys(byYear).sort().map((y, idx) => ({
+            label: y,
+            data: byYear[y],
+            borderColor: palette[idx % palette.length],
+            backgroundColor: palette[idx % palette.length],
+            tension: 0.25,
+            spanGaps: true
+        }));
+        STATE.charts.util = new Chart(ctx, {
+            type: 'line',
+            data: { labels: monthNames, datasets },
+            options: { responsive: true, maintainAspectRatio: false }
+        });
+        return;
+    }
+
     const dataByMonth = {};
     const services = new Set();
-    list.forEach(i => {
-        if(!dataByMonth[i.date]) dataByMonth[i.date] = {};
-        dataByMonth[i.date][i.service] = (dataByMonth[i.date][i.service] || 0) + i.amount;
+    readings.forEach(i => {
+        if (!dataByMonth[i.date]) dataByMonth[i.date] = {};
+        dataByMonth[i.date][i.service] = (dataByMonth[i.date][i.service] || 0) + (parseFloat(i.amount) || 0);
         services.add(i.service);
     });
-    
     const labels = Object.keys(dataByMonth).sort();
-    const datasets = Array.from(services).map(srv => ({
+    const colors = ['#f59e0b', '#3b82f6', '#ef4444', '#10b981', '#8b5cf6', '#6366f1', '#ec4899', '#14b8a6', '#64748b'];
+    const datasets = Array.from(services).map((srv, idx) => ({
         label: srv,
         data: labels.map(m => dataByMonth[m][srv] || 0),
-        borderWidth: 1
+        backgroundColor: colors[idx % colors.length],
+        borderWidth: 0
     }));
 
-    if(STATE.charts.util) STATE.charts.util.destroy();
     STATE.charts.util = new Chart(ctx, {
         type: 'bar',
         data: { labels, datasets },
@@ -662,28 +1036,301 @@ function renderUtilityChart(list) {
     });
 }
 
-function calculateUtilityTotal() {
-    let total = 0;
-    document.querySelectorAll('.util-amount-input').forEach(inp => total += parseFloat(inp.value) || 0);
-    document.getElementById('total-util-sum').textContent = formatCurrency(total);
+function renderUtilityServiceChart() {
+    const ctx = document.getElementById('chartUtilityService');
+    if (!ctx) return;
+    const service = document.getElementById('util-chart-service')?.value || 'СК РЭК';
+    const metric = document.getElementById('util-chart-metric')?.value || 'amount';
+
+    const rows = (STATE.utilities?.readings || [])
+        .filter(r => r.service === service)
+        .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+
+    if (STATE.charts.utilService) STATE.charts.utilService.destroy();
+
+    const labels = rows.map(r => r.date);
+    let datasets = [];
+
+    if (metric === 'consumption' && service === 'Кызылжар су') {
+        datasets = [
+            {
+                label: 'Хол (м³)',
+                data: rows.map(r => r.consumption_cold ?? null),
+                borderColor: '#3b82f6',
+                backgroundColor: 'rgba(59,130,246,0.2)',
+                tension: 0.25
+            },
+            {
+                label: 'Гор (м³)',
+                data: rows.map(r => r.consumption_hot ?? null),
+                borderColor: '#ef4444',
+                backgroundColor: 'rgba(239,68,68,0.2)',
+                tension: 0.25
+            }
+        ];
+    } else if (metric === 'consumption') {
+        datasets = [{
+            label: service === 'СК РЭК' ? 'Расход (кВт·ч)' : 'Расход',
+            data: rows.map(r => r.consumption ?? null),
+            borderColor: '#f59e0b',
+            backgroundColor: 'rgba(245,158,11,0.2)',
+            tension: 0.25
+        }];
+    } else if (metric === 'effective_rate') {
+        datasets = [{
+            label: 'Факт. цена за единицу (₸)',
+            data: rows.map(r => {
+                const amt = parseFloat(r.amount) || 0;
+                const cons = service === 'Кызылжар су'
+                    ? ((parseFloat(r.consumption_cold) || 0) + (parseFloat(r.consumption_hot) || 0))
+                    : (parseFloat(r.consumption) || 0);
+                return cons > 0 ? Math.round((amt / cons) * 100) / 100 : null;
+            }),
+            borderColor: '#8b5cf6',
+            backgroundColor: 'rgba(139,92,246,0.2)',
+            tension: 0.25
+        }];
+    } else {
+        datasets = [{
+            label: `${service} (₸)`,
+            data: rows.map(r => parseFloat(r.amount) || 0),
+            borderColor: '#2563eb',
+            backgroundColor: 'rgba(37,99,235,0.18)',
+            fill: true,
+            tension: 0.25
+        }];
+    }
+
+    STATE.charts.utilService = new Chart(ctx, {
+        type: 'line',
+        data: { labels, datasets },
+        options: { responsive: true, maintainAspectRatio: false, scales: { y: { beginAtZero: true } } }
+    });
 }
 
 async function handleUtilitySubmit(e) {
     e.preventDefault();
-    const date = document.getElementById('util-month').value;
-    const reqs = [];
-    document.querySelectorAll('.util-amount-input').forEach(inp => {
-        const amount = parseFloat(inp.value);
+    const monthStr = document.getElementById('util-month').value;
+    if (!monthStr) return alert('Выберите месяц');
+
+    const tariff = getSelectedUtilityTariff();
+    const tariffId = tariff ? tariff.id : null;
+
+    const prevLight = getLatestReadingBefore('СК РЭК', monthStr);
+    const prevLightVal = prevLight && prevLight.reading ? parseFloat(prevLight.reading) : null;
+    const curLightStr = document.getElementById('val-light-read')?.value;
+    const curLight = curLightStr !== '' ? parseFloat(curLightStr) : null;
+    const lightCons = (curLight !== null && prevLightVal !== null && curLight >= prevLightVal)
+        ? Math.round((curLight - prevLightVal) * 100) / 100 : null;
+    const lightRate = tariff ? (parseFloat(tariff.light_rate) || 0) : 0;
+    const lightCalc = (lightCons !== null && lightRate > 0) ? Math.round(lightCons * lightRate) : null;
+    const lightAmt = parseFloat(document.getElementById('val-light-amount')?.value) || 0;
+
+    const prevWater = getLatestReadingBefore('Кызылжар су', monthStr);
+    const prevCold = (prevWater && prevWater.reading_cold !== null && prevWater.reading_cold !== undefined) ? parseFloat(prevWater.reading_cold) : null;
+    const prevHot = (prevWater && prevWater.reading_hot !== null && prevWater.reading_hot !== undefined) ? parseFloat(prevWater.reading_hot) : null;
+    const curColdStr = document.getElementById('val-water-cold')?.value;
+    const curHotStr = document.getElementById('val-water-hot')?.value;
+    const curCold = curColdStr !== '' ? parseFloat(curColdStr) : null;
+    const curHot = curHotStr !== '' ? parseFloat(curHotStr) : null;
+    const consCold = (curCold !== null && prevCold !== null && curCold >= prevCold) ? Math.round((curCold - prevCold) * 100) / 100 : null;
+    const consHot = (curHot !== null && prevHot !== null && curHot >= prevHot) ? Math.round((curHot - prevHot) * 100) / 100 : null;
+    let waterCalc = null;
+    if (tariff && (consCold !== null || consHot !== null)) {
+        const calc = (consCold || 0) * (parseFloat(tariff.water_cold_rate) || 0)
+            + (consHot || 0) * (parseFloat(tariff.water_hot_rate) || 0)
+            + ((consCold || 0) + (consHot || 0)) * (parseFloat(tariff.water_sewer_rate) || 0);
+        if (calc > 0) waterCalc = Math.round(calc);
+    }
+    const waterAmt = parseFloat(document.getElementById('val-water-amount')?.value) || 0;
+
+    const ptsAmt = parseFloat(document.getElementById('val-pts-amount')?.value) || 0;
+    const ptsComment = document.getElementById('val-pts-comment')?.value?.trim() || '';
+
+    const items = [];
+    if (curLight !== null || lightAmt > 0) {
+        items.push({
+            service: 'СК РЭК',
+            reading: curLight,
+            consumption: lightCons,
+            tariff_price: lightRate || null,
+            calculated_amount: lightCalc,
+            amount: lightAmt,
+            comment: ''
+        });
+    }
+    if (curCold !== null || curHot !== null || waterAmt > 0) {
+        items.push({
+            service: 'Кызылжар су',
+            reading: 0,
+            reading_cold: curCold,
+            reading_hot: curHot,
+            consumption_cold: consCold,
+            consumption_hot: consHot,
+            calculated_amount: waterCalc,
+            amount: waterAmt,
+            comment: `Хол: ${curCold ?? '—'}, Гор: ${curHot ?? '—'}`
+        });
+    }
+    if (ptsAmt > 0 || ptsComment) {
+        items.push({
+            service: 'ПТС',
+            reading: 0,
+            amount: ptsAmt,
+            comment: ptsComment
+        });
+    }
+    document.querySelectorAll('.util-fixed-input').forEach(inp => {
+        const amount = parseFloat(inp.value) || 0;
         if (amount > 0) {
-            let reading = 0, comment = '';
-            if (inp.dataset.service === 'СК РЭК') reading = parseFloat(document.getElementById('val-light-read').value) || 0;
-            reqs.push(API.utilities.action({ action: 'add', date, service: inp.dataset.service, amount, reading, comment }));
+            items.push({
+                service: inp.dataset.service,
+                reading: 0,
+                amount,
+                calculated_amount: amount,
+                comment: ''
+            });
         }
     });
-    await Promise.all(reqs);
-    loadUtilities();
-    alert('Сохранено');
+
+    await API.utilities.action({ action: 'save_month', date: monthStr, tariffId, items });
+
+    const autoNext = document.getElementById('util-auto-next')?.checked;
+    const nextMonth = autoNext ? shiftMonthStr(monthStr, 1) : monthStr;
+    await loadUtilities(nextMonth);
+    document.getElementById('val-light-read')?.focus();
 }
+
+function handleUtilityTableClick(e) {
+    const delBtn = e.target.closest('.js-util-del-month');
+    if (delBtn) {
+        e.stopPropagation();
+        const m = delBtn.dataset.month;
+        if (confirm(`Удалить всю квитанцию за ${m}?`)) {
+            API.utilities.action({ action: 'delete_month', date: m }).then(() => loadUtilities());
+        }
+        return;
+    }
+    const row = e.target.closest('.js-util-row');
+    if (row && row.dataset.month) {
+        const monthEl = document.getElementById('util-month');
+        if (monthEl) {
+            monthEl.value = row.dataset.month;
+            onUtilityMonthChanged(true);
+        }
+    }
+}
+
+function openUtilityTariffsModal() {
+    const modal = document.getElementById('modal-utility-tariffs');
+    resetUtilityTariffForm();
+    renderUtilityTariffsList();
+    modal.classList.remove('hidden');
+    modal.classList.add('flex');
+}
+
+function resetUtilityTariffForm() {
+    const form = document.getElementById('form-utility-tariff');
+    if (!form) return;
+    form.reset();
+    form.id.value = '';
+    document.getElementById('util-tariff-form-title').textContent = 'Новый тариф';
+    const currentTariff = getSelectedUtilityTariff();
+    if (currentTariff) {
+        form.light_rate.value = currentTariff.light_rate || '';
+        form.water_cold_rate.value = currentTariff.water_cold_rate || '';
+        form.water_hot_rate.value = currentTariff.water_hot_rate || '';
+        form.water_sewer_rate.value = currentTariff.water_sewer_rate || '';
+        UTIL_FIXED_SERVICES.forEach(s => {
+            if (form[`fixed_${s}`]) form[`fixed_${s}`].value = currentTariff.fixed?.[s] ?? '';
+        });
+    }
+    const curMonth = document.getElementById('util-month')?.value;
+    if (curMonth) form.effective_from.value = curMonth;
+}
+
+function renderUtilityTariffsList() {
+    const container = document.getElementById('util-tariffs-list');
+    if (!container) return;
+    const tariffs = STATE.utilities?.tariffs || [];
+    if (!tariffs.length) {
+        container.innerHTML = '<div class="text-center text-sm text-gray-400 py-8">Тарифов пока нет</div>';
+        return;
+    }
+    container.innerHTML = tariffs.map(t => {
+        const fixedSum = UTIL_FIXED_SERVICES.reduce((acc, s) => acc + (parseFloat(t.fixed?.[s]) || 0), 0);
+        return `
+            <div class="p-3.5 bg-white border border-gray-200 rounded-2xl space-y-1.5">
+                <div class="flex justify-between items-start gap-2">
+                    <div>
+                        <div class="font-bold text-gray-900 text-sm">${escapeHtml(t.name)}</div>
+                        <div class="text-[11px] text-gray-400">Действует с: <b>${escapeHtml(t.effective_from || '—')}</b></div>
+                    </div>
+                    <div class="flex gap-1.5">
+                        <button type="button" class="js-edit-tariff px-2.5 py-1 bg-blue-50 hover:bg-blue-100 text-blue-600 rounded-lg text-xs font-bold" data-id="${t.id}">✎</button>
+                        <button type="button" class="js-del-tariff px-2.5 py-1 bg-red-50 hover:bg-red-100 text-red-500 rounded-lg text-xs font-bold" data-id="${t.id}">×</button>
+                    </div>
+                </div>
+                <div class="text-xs text-gray-600">
+                    ⚡ Свет: <b>${t.light_rate} ₸</b> • 💧 Х=${t.water_cold_rate}, Г=${t.water_hot_rate}, Кан=${t.water_sewer_rate} ₸ • 📌 Фиксы: <b>${formatCurrency(fixedSum)}</b>
+                </div>
+            </div>
+        `;
+    }).join('');
+}
+
+async function handleUtilityTariffSubmit(e) {
+    e.preventDefault();
+    const raw = Object.fromEntries(new FormData(e.target).entries());
+    const fixed = {};
+    UTIL_FIXED_SERVICES.forEach(s => {
+        fixed[s] = parseFloat(raw[`fixed_${s}`]) || 0;
+    });
+    await API.utilities.action({
+        action: 'save_tariff',
+        id: raw.id || null,
+        name: raw.name,
+        effective_from: raw.effective_from,
+        light_rate: raw.light_rate,
+        water_cold_rate: raw.water_cold_rate,
+        water_hot_rate: raw.water_hot_rate,
+        water_sewer_rate: raw.water_sewer_rate,
+        fixed
+    });
+    await loadUtilities();
+    renderUtilityTariffsList();
+    resetUtilityTariffForm();
+}
+
+async function handleUtilityTariffsListClick(e) {
+    const editBtn = e.target.closest('.js-edit-tariff');
+    if (editBtn) {
+        const t = (STATE.utilities?.tariffs || []).find(x => x.id == editBtn.dataset.id);
+        if (!t) return;
+        const form = document.getElementById('form-utility-tariff');
+        form.id.value = t.id;
+        form.name.value = t.name;
+        form.effective_from.value = t.effective_from || '';
+        form.light_rate.value = t.light_rate || 0;
+        form.water_cold_rate.value = t.water_cold_rate || 0;
+        form.water_hot_rate.value = t.water_hot_rate || 0;
+        form.water_sewer_rate.value = t.water_sewer_rate || 0;
+        UTIL_FIXED_SERVICES.forEach(s => {
+            if (form[`fixed_${s}`]) form[`fixed_${s}`].value = t.fixed?.[s] ?? 0;
+        });
+        document.getElementById('util-tariff-form-title').textContent = `Редактирование: ${t.name}`;
+        return;
+    }
+
+    const delBtn = e.target.closest('.js-del-tariff');
+    if (delBtn) {
+        if (!confirm('Удалить этот профиль тарифа?')) return;
+        await API.utilities.action({ action: 'delete_tariff', id: delBtn.dataset.id });
+        await loadUtilities();
+        renderUtilityTariffsList();
+    }
+}
+
 window.deleteUtility = async (id) => {
     if(confirm('Удалить?')) { await API.utilities.action({ action: 'delete', id }); loadUtilities(); }
 };

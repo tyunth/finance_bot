@@ -28,14 +28,29 @@ const safeHandler = (fn) => async (req, res, next) => {
 };
 
 router.get('/utilities', safeHandler(async (req, res) => {
-    const list = await db.getUtilityReadings(req.userId);
-    res.json(list);
+    const [readings, tariffs] = await Promise.all([
+        db.getUtilityReadings(req.userId),
+        db.getUtilityTariffs(req.userId)
+    ]);
+    res.json({ readings, tariffs });
 }));
 
 router.post('/utilities/action', safeHandler(async (req, res) => {
     const data = req.body;
-    if (data.action === 'add') await db.addUtilityReading(req.userId, data);
-    else if (data.action === 'delete') await db.deleteUtilityReading(data.id);
+    if (data.action === 'add') {
+        await db.addUtilityReading(req.userId, data);
+    } else if (data.action === 'save_month') {
+        await db.saveUtilityMonth(req.userId, data);
+    } else if (data.action === 'delete_month') {
+        await db.deleteUtilityMonth(req.userId, data.date);
+    } else if (data.action === 'delete') {
+        await db.deleteUtilityReading(data.id, req.userId);
+    } else if (data.action === 'save_tariff') {
+        const tariff = await db.saveUtilityTariff(req.userId, data);
+        return res.json({ status: 'ok', tariff });
+    } else if (data.action === 'delete_tariff') {
+        await db.deleteUtilityTariff(req.userId, data.id);
+    }
     res.json({ status: 'ok' });
 }));
 

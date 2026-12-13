@@ -274,57 +274,191 @@
                 </div>
                 
                 <div id="tab-utilities" class="tab-content hidden space-y-8">
-                    <div class="grid grid-cols-1 xl:grid-cols-2 gap-8">
-                        <div class="bg-white p-8 rounded-3xl shadow-sm border border-gray-100">
-                            <div class="flex justify-between items-center mb-8">
-                                <h3 class="font-bold text-gray-900 text-xl">Квитанция</h3>
-                                <input type="month" id="util-month" class="border border-gray-200 rounded-xl px-4 py-2.5 text-sm font-bold bg-gray-50 outline-none">
+                    <div class="grid grid-cols-1 xl:grid-cols-12 gap-8 items-start">
+                        <div class="xl:col-span-5 bg-white p-6 sm:p-8 rounded-3xl shadow-sm border border-gray-100">
+                            <div class="flex flex-wrap justify-between items-center gap-3 mb-5">
+                                <h3 class="font-bold text-gray-900 text-xl">🧾 Квитанция</h3>
+                                <div class="flex items-center gap-1.5">
+                                    <button type="button" id="util-prev-month" tabindex="-1" class="px-2.5 py-2 bg-gray-100 hover:bg-gray-200 rounded-xl text-xs font-bold text-gray-700" title="Предыдущий месяц">←</button>
+                                    <input type="month" id="util-month" tabindex="-1" class="border border-gray-200 rounded-xl px-3 py-2 text-sm font-bold bg-gray-50 outline-none">
+                                    <button type="button" id="util-next-month" tabindex="-1" class="px-2.5 py-2 bg-gray-100 hover:bg-gray-200 rounded-xl text-xs font-bold text-gray-700" title="Следующий месяц">→</button>
+                                </div>
                             </div>
-                            <form id="utility-bulk-form" class="space-y-6">
-                                <div class="p-6 bg-blue-50 rounded-2xl border border-blue-100">
-                                    <h4 class="font-bold text-blue-800 mb-4">💧 Кызылжар су</h4>
-                                    <div class="grid grid-cols-2 gap-4 mb-4">
-                                        <input type="number" step="0.01" id="val-water-cold" class="w-full border border-blue-200 rounded-xl p-3 text-sm" placeholder="Хол (м³)">
-                                        <input type="number" step="0.01" id="val-water-hot" class="w-full border border-blue-200 rounded-xl p-3 text-sm" placeholder="Гор (м³)">
+
+                            <div class="flex items-center gap-2 mb-6 p-3 bg-gray-50 rounded-2xl border border-gray-200">
+                                <span class="text-xs font-bold text-gray-500 shrink-0">Тариф:</span>
+                                <select id="util-tariff-select" tabindex="-1" class="flex-1 bg-white border border-gray-200 rounded-xl px-3 py-2 text-xs font-bold text-gray-800 outline-none"></select>
+                                <button type="button" id="btn-open-util-tariffs" tabindex="-1" class="px-3 py-2 bg-white hover:bg-blue-50 border border-gray-200 text-blue-600 rounded-xl text-xs font-bold shrink-0">⚙️ Тарифы</button>
+                            </div>
+
+                            <form id="utility-bulk-form" class="space-y-4">
+                                <div class="p-5 bg-yellow-50 rounded-2xl border border-yellow-100 space-y-3">
+                                    <div class="flex justify-between items-center gap-2">
+                                        <h4 class="font-bold text-yellow-800">⚡ Свет (СК РЭК)</h4>
+                                        <span id="util-light-prev-info" class="text-[11px] font-bold text-yellow-700">Прошл.: —</span>
                                     </div>
-                                    <input type="number" step="0.01" data-service="Кызылжар су" class="util-amount-input w-full border-2 border-blue-200 rounded-xl p-3 font-bold" placeholder="Сумма (T)">
+                                    <div class="grid grid-cols-2 gap-3">
+                                        <div>
+                                            <label class="block text-[11px] font-bold text-yellow-700 mb-1">Показание (кВт·ч)</label>
+                                            <input type="number" step="0.01" id="val-light-read" tabindex="1" class="w-full border-2 border-yellow-300 focus:border-yellow-500 bg-white rounded-xl p-3 text-base font-extrabold outline-none" placeholder="0">
+                                        </div>
+                                        <div>
+                                            <label class="block text-[11px] font-bold text-yellow-700 mb-1">Сумма факт (₸)</label>
+                                            <input type="number" step="0.01" id="val-light-amount" data-service="СК РЭК" tabindex="-1" class="util-amount-input w-full border border-yellow-200 bg-white/80 rounded-xl p-3 text-base font-bold outline-none" placeholder="Авто">
+                                        </div>
+                                    </div>
+                                    <div id="util-light-calc-info" class="text-xs text-yellow-800 font-medium">Расход: — • Расчёт: —</div>
                                 </div>
-                                <div class="p-6 bg-yellow-50 rounded-2xl border border-yellow-100">
-                                    <h4 class="font-bold text-yellow-800 mb-4">⚡ Свет</h4>
-                                    <div class="grid grid-cols-2 gap-4">
-                                        <input type="number" id="val-light-read" class="w-full border border-yellow-200 rounded-xl p-3 text-sm" placeholder="Показания">
-                                        <input type="number" step="0.01" data-service="СК РЭК" class="util-amount-input w-full border-2 border-yellow-200 rounded-xl p-3 font-bold" placeholder="Сумма (T)">
+
+                                <div class="p-5 bg-blue-50 rounded-2xl border border-blue-100 space-y-3">
+                                    <div class="flex justify-between items-center gap-2">
+                                        <h4 class="font-bold text-blue-800">💧 Вода (Кызылжар су)</h4>
+                                        <span id="util-water-prev-info" class="text-[11px] font-bold text-blue-700">Прошл.: —</span>
+                                    </div>
+                                    <div class="grid grid-cols-3 gap-3">
+                                        <div>
+                                            <label class="block text-[11px] font-bold text-blue-700 mb-1">Хол (м³)</label>
+                                            <input type="number" step="0.01" id="val-water-cold" tabindex="2" class="w-full border-2 border-blue-300 focus:border-blue-500 bg-white rounded-xl p-3 text-base font-extrabold outline-none" placeholder="0">
+                                        </div>
+                                        <div>
+                                            <label class="block text-[11px] font-bold text-blue-700 mb-1">Гор (м³)</label>
+                                            <input type="number" step="0.01" id="val-water-hot" tabindex="3" class="w-full border-2 border-blue-300 focus:border-blue-500 bg-white rounded-xl p-3 text-base font-extrabold outline-none" placeholder="0">
+                                        </div>
+                                        <div>
+                                            <label class="block text-[11px] font-bold text-blue-700 mb-1">Сумма факт (₸)</label>
+                                            <input type="number" step="0.01" id="val-water-amount" data-service="Кызылжар су" tabindex="-1" class="util-amount-input w-full border border-blue-200 bg-white/80 rounded-xl p-3 text-base font-bold outline-none" placeholder="Авто">
+                                        </div>
+                                    </div>
+                                    <div id="util-water-calc-info" class="text-xs text-blue-800 font-medium">Расход: — • Расчёт: —</div>
+                                </div>
+
+                                <div class="p-5 bg-red-50 rounded-2xl border border-red-100 space-y-3">
+                                    <div class="flex justify-between items-center gap-2">
+                                        <h4 class="font-bold text-red-800">🔥 Тепло (ПТС)</h4>
+                                        <span id="util-pts-prev-info" class="text-[11px] font-bold text-red-700">Прошл.: —</span>
+                                    </div>
+                                    <div class="grid grid-cols-2 gap-3">
+                                        <div>
+                                            <label class="block text-[11px] font-bold text-red-700 mb-1">Сумма (₸)</label>
+                                            <input type="number" step="0.01" id="val-pts-amount" data-service="ПТС" tabindex="4" class="util-amount-input w-full border-2 border-red-300 focus:border-red-500 bg-white rounded-xl p-3 text-base font-extrabold outline-none" placeholder="0">
+                                        </div>
+                                        <div>
+                                            <label class="block text-[11px] font-bold text-red-700 mb-1">Примечание / Гкал</label>
+                                            <input type="text" id="val-pts-comment" tabindex="-1" class="w-full border border-red-200 bg-white/80 rounded-xl p-3 text-sm outline-none" placeholder="опц.">
+                                        </div>
                                     </div>
                                 </div>
-                                <div class="p-6 bg-red-50 rounded-2xl border border-red-100">
-                                    <h4 class="font-bold text-red-800 mb-4">🔥 Тепло</h4>
-                                    <div class="grid grid-cols-2 gap-4">
-                                        <input type="number" id="val-heat-hot" class="w-full border border-red-100 bg-red-100/50 rounded-xl p-3 text-sm" disabled placeholder="Из воды">
-                                        <input type="number" step="0.01" data-service="ПТС" class="util-amount-input w-full border-2 border-red-200 rounded-xl p-3 font-bold" placeholder="Сумма (T)">
+
+                                <details class="border border-gray-200 rounded-2xl p-4 bg-gray-50/70">
+                                    <summary tabindex="-1" class="cursor-pointer text-xs font-bold text-gray-600 uppercase tracking-wider flex justify-between items-center">
+                                        <span>📌 Постоянные услуги (из тарифа)</span>
+                                        <span id="util-fixed-sum-preview" class="text-gray-900">0</span>
+                                    </summary>
+                                    <div class="space-y-2.5 pt-4">
+                                        <div class="grid grid-cols-3 gap-3 items-center"><label class="text-xs font-bold text-gray-600">Горгаз</label><input type="number" step="0.01" data-service="Горгаз" tabindex="-1" class="col-span-2 util-amount-input util-fixed-input border border-gray-200 bg-white rounded-xl p-2 text-right text-sm font-bold"></div>
+                                        <div class="grid grid-cols-3 gap-3 items-center"><label class="text-xs font-bold text-gray-600">Мусор</label><input type="number" step="0.01" data-service="Мусор" tabindex="-1" class="col-span-2 util-amount-input util-fixed-input border border-gray-200 bg-white rounded-xl p-2 text-right text-sm font-bold"></div>
+                                        <div class="grid grid-cols-3 gap-3 items-center"><label class="text-xs font-bold text-gray-600">ОСИ (Упр)</label><input type="number" step="0.01" data-service="ОСИ Управление" tabindex="-1" class="col-span-2 util-amount-input util-fixed-input border border-gray-200 bg-white rounded-xl p-2 text-right text-sm font-bold"></div>
+                                        <div class="grid grid-cols-3 gap-3 items-center"><label class="text-xs font-bold text-gray-600">ОСИ (Накоп)</label><input type="number" step="0.01" data-service="ОСИ Накопление" tabindex="-1" class="col-span-2 util-amount-input util-fixed-input border border-gray-200 bg-white rounded-xl p-2 text-right text-sm font-bold"></div>
+                                        <div class="grid grid-cols-3 gap-3 items-center"><label class="text-xs font-bold text-gray-600">Интернет</label><input type="number" step="0.01" data-service="Казахтелеком" tabindex="-1" class="col-span-2 util-amount-input util-fixed-input border border-gray-200 bg-white rounded-xl p-2 text-right text-sm font-bold"></div>
+                                        <div class="grid grid-cols-3 gap-3 items-center"><label class="text-xs font-bold text-gray-600">Домофон</label><input type="number" step="0.01" data-service="Домофон" tabindex="-1" class="col-span-2 util-amount-input util-fixed-input border border-gray-200 bg-white rounded-xl p-2 text-right text-sm font-bold"></div>
                                     </div>
-                                </div>
-                                <div class="space-y-4 pt-6 border-t border-gray-100">
-                                    <div class="grid grid-cols-3 gap-4 items-center"><label class="text-sm font-medium">Горгаз</label><input type="number" step="0.01" data-service="Горгаз" class="col-span-2 util-amount-input border border-gray-200 rounded-xl p-3 text-right font-medium"></div>
-                                    <div class="grid grid-cols-3 gap-4 items-center"><label class="text-sm font-medium">Мусор</label><input type="number" step="0.01" data-service="Мусор" class="col-span-2 util-amount-input border border-gray-200 rounded-xl p-3 text-right font-medium"></div>
-                                    <div class="grid grid-cols-3 gap-4 items-center"><label class="text-sm font-medium">ОСИ (Упр)</label><input type="number" step="0.01" data-service="ОСИ Управление" class="col-span-2 util-amount-input border border-gray-200 rounded-xl p-3 text-right font-medium"></div>
-                                    <div class="grid grid-cols-3 gap-4 items-center"><label class="text-sm font-medium">ОСИ (Накоп)</label><input type="number" step="0.01" data-service="ОСИ Накопление" class="col-span-2 util-amount-input border border-gray-200 rounded-xl p-3 text-right font-medium"></div>
-                                    <div class="grid grid-cols-3 gap-4 items-center"><label class="text-sm font-medium">Интернет</label><input type="number" step="0.01" data-service="Казахтелеком" class="col-span-2 util-amount-input border border-gray-200 rounded-xl p-3 text-right font-medium"></div>
-                                    <div class="grid grid-cols-3 gap-4 items-center"><label class="text-sm font-medium">Домофон</label><input type="number" step="0.01" data-service="Домофон" class="col-span-2 util-amount-input border border-gray-200 rounded-xl p-3 text-right font-medium"></div>
-                                </div>
-                                <div class="pt-8 border-t border-gray-100 flex justify-between items-center">
-                                    <div class="text-gray-500">Итого: <span id="total-util-sum" class="font-extrabold text-gray-900 text-2xl ml-2">0</span></div>
-                                    <button type="submit" class="bg-blue-600 text-white px-8 py-3.5 rounded-xl hover:bg-blue-700 font-bold transition">Сохранить</button>
+                                </details>
+
+                                <div class="pt-4 border-t border-gray-100 space-y-3">
+                                    <div class="flex justify-between items-end">
+                                        <div>
+                                            <div class="text-xs text-gray-400 font-bold uppercase">Итого по квитанции</div>
+                                            <div id="total-util-sum" class="font-extrabold text-gray-900 text-2xl">0</div>
+                                        </div>
+                                        <div id="total-util-calc-diff" class="text-xs font-bold text-gray-500"></div>
+                                    </div>
+                                    <div class="flex items-center justify-between gap-3">
+                                        <label class="inline-flex items-center gap-2 text-xs text-gray-500 font-medium cursor-pointer">
+                                            <input type="checkbox" id="util-auto-next" tabindex="-1" checked class="w-4 h-4 rounded text-blue-600">
+                                            После сохранения → след. месяц
+                                        </label>
+                                        <button type="submit" tabindex="5" class="bg-blue-600 text-white px-6 py-3 rounded-xl hover:bg-blue-700 font-bold transition shadow-md shadow-blue-200">Сохранить</button>
+                                    </div>
                                 </div>
                             </form>
                         </div>
-                        <div class="space-y-8">
-                            <div class="bg-white p-8 rounded-3xl shadow-sm border border-gray-100">
-                                <h3 class="font-bold text-gray-900 mb-6">История за год</h3>
-                                <div class="h-60"><canvas id="chartUtilities"></canvas></div>
+
+                        <div class="xl:col-span-7 space-y-6">
+                            <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                                <div class="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm">
+                                    <p class="text-[11px] font-bold text-gray-400 uppercase">Последний месяц</p>
+                                    <h4 id="util-kpi-latest" class="text-xl font-extrabold text-gray-900 mt-1">0</h4>
+                                    <p id="util-kpi-latest-label" class="text-xs text-gray-400 mt-0.5">—</p>
+                                </div>
+                                <div class="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm">
+                                    <p class="text-[11px] font-bold text-gray-400 uppercase">К пред. месяцу</p>
+                                    <h4 id="util-kpi-mom" class="text-xl font-extrabold text-gray-900 mt-1">—</h4>
+                                    <p class="text-xs text-gray-400 mt-0.5">Месяц к месяцу</p>
+                                </div>
+                                <div class="bg-white p-4 rounded-2xl border border-gray-100 shadow-sm">
+                                    <p class="text-[11px] font-bold text-gray-400 uppercase">К прошлому году</p>
+                                    <h4 id="util-kpi-yoy" class="text-xl font-extrabold text-gray-900 mt-1">—</h4>
+                                    <p class="text-xs text-gray-400 mt-0.5">Год к году (YoY)</p>
+                                </div>
                             </div>
-                            <div class="bg-white rounded-3xl shadow-sm border border-gray-100 overflow-hidden h-[500px] flex flex-col">
-                                <div class="bg-gray-50 px-8 py-5 border-b border-gray-100"><h3 class="font-bold text-gray-800 text-sm uppercase">Операции</h3></div>
-                                <div class="overflow-y-auto flex-1"><table class="w-full text-sm text-left text-gray-600"><tbody id="utility-list" class="divide-y divide-gray-100"></tbody></table></div>
+
+                            <div class="bg-white p-6 rounded-3xl shadow-sm border border-gray-100">
+                                <div class="flex flex-wrap justify-between items-center gap-3 mb-4">
+                                    <h3 class="font-bold text-gray-900">📈 Динамика расходов</h3>
+                                    <select id="util-chart-mode" class="text-xs font-bold border border-gray-200 rounded-xl px-3 py-1.5 bg-gray-50 outline-none">
+                                        <option value="monthly_stacked">По месяцам (услуги)</option>
+                                        <option value="yoy_total">Сравнение по годам (YoY)</option>
+                                    </select>
+                                </div>
+                                <div class="h-64"><canvas id="chartUtilities"></canvas></div>
+                            </div>
+
+                            <div class="bg-white p-6 rounded-3xl shadow-sm border border-gray-100">
+                                <div class="flex flex-wrap justify-between items-center gap-3 mb-4">
+                                    <h3 class="font-bold text-gray-900">🔍 Детально по услуге</h3>
+                                    <div class="flex flex-wrap gap-2">
+                                        <select id="util-chart-service" class="text-xs font-bold border border-gray-200 rounded-xl px-3 py-1.5 bg-gray-50 outline-none">
+                                            <option value="СК РЭК">⚡ Свет (СК РЭК)</option>
+                                            <option value="Кызылжар су">💧 Вода (Кызылжар су)</option>
+                                            <option value="ПТС">🔥 Тепло (ПТС)</option>
+                                            <option value="Горгаз">Горгаз</option>
+                                            <option value="Мусор">Мусор</option>
+                                            <option value="ОСИ Управление">ОСИ Управление</option>
+                                            <option value="ОСИ Накопление">ОСИ Накопление</option>
+                                            <option value="Казахтелеком">Казахтелеком</option>
+                                            <option value="Домофон">Домофон</option>
+                                        </select>
+                                        <select id="util-chart-metric" class="text-xs font-bold border border-gray-200 rounded-xl px-3 py-1.5 bg-gray-50 outline-none">
+                                            <option value="amount">Сумма (₸)</option>
+                                            <option value="consumption">Расход (кВт·ч / м³)</option>
+                                            <option value="effective_rate">Факт. тариф (₸/ед.)</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div class="h-56"><canvas id="chartUtilityService"></canvas></div>
+                            </div>
+
+                            <div class="bg-white rounded-3xl shadow-sm border border-gray-100 overflow-hidden flex flex-col max-h-[460px]">
+                                <div class="bg-gray-50 px-6 py-4 border-b border-gray-100 flex justify-between items-center">
+                                    <h3 class="font-bold text-gray-800 text-sm uppercase">История квитанций</h3>
+                                    <span id="util-months-count" class="text-xs font-bold text-gray-500">0 мес.</span>
+                                </div>
+                                <div class="overflow-auto flex-1">
+                                    <table class="w-full text-xs text-left text-gray-600">
+                                        <thead class="bg-gray-50/70 text-[11px] uppercase text-gray-400 sticky top-0">
+                                            <tr>
+                                                <th class="px-4 py-2.5">Месяц</th>
+                                                <th class="px-4 py-2.5">Свет</th>
+                                                <th class="px-4 py-2.5">Вода</th>
+                                                <th class="px-4 py-2.5 text-right">ПТС</th>
+                                                <th class="px-4 py-2.5 text-right">Фикс</th>
+                                                <th class="px-4 py-2.5 text-right">Итого</th>
+                                                <th class="px-3 py-2.5 text-right"></th>
+                                            </tr>
+                                        </thead>
+                                        <tbody id="utility-list" class="divide-y divide-gray-100"></tbody>
+                                    </table>
+                                </div>
                             </div>
                         </div>
                     </div>
@@ -753,6 +887,72 @@
                 <button class="btn-close-modal text-3xl text-gray-400 leading-none">&times;</button>
             </div>
             <div id="receipts-mgr-list" class="flex-1 overflow-y-auto space-y-4 pr-1"></div>
+            <div class="flex justify-end pt-4 border-t border-gray-100 mt-4">
+                <button class="btn-close-modal px-6 py-2 bg-gray-100 rounded-xl font-bold text-gray-600">Закрыть</button>
+            </div>
+        </div>
+    </div>
+
+    <div id="modal-utility-tariffs" class="fixed inset-0 bg-gray-900/50 hidden items-center justify-center z-50 backdrop-blur-sm p-4">
+        <div class="bg-white p-6 rounded-[2rem] shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col">
+            <div class="flex justify-between items-center mb-4">
+                <div>
+                    <h2 class="text-2xl font-bold text-gray-900">⚙️ Тарифы коммуналки</h2>
+                    <p class="text-xs text-gray-400 mt-0.5">Создавай версии тарифов по годам/периодам — при выборе месяца подходящий тариф подтянется сам.</p>
+                </div>
+                <button class="btn-close-modal text-3xl text-gray-400 leading-none">&times;</button>
+            </div>
+            <div class="flex-1 overflow-y-auto grid grid-cols-1 lg:grid-cols-12 gap-6 pr-1">
+                <form id="form-utility-tariff" class="lg:col-span-6 space-y-3 bg-gray-50 p-4 rounded-2xl border border-gray-200">
+                    <input type="hidden" name="id">
+                    <div class="font-bold text-sm text-gray-800" id="util-tariff-form-title">Новый тариф</div>
+                    <div class="grid grid-cols-2 gap-3">
+                        <div>
+                            <label class="block text-[11px] font-bold text-gray-500 mb-1">Название</label>
+                            <input type="text" name="name" placeholder="Тариф 2024" class="border border-gray-200 bg-white rounded-xl p-2.5 w-full text-sm font-bold" required>
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-bold text-gray-500 mb-1">Действует с</label>
+                            <input type="month" name="effective_from" class="border border-gray-200 bg-white rounded-xl p-2.5 w-full text-sm font-bold" required>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-3">
+                        <div>
+                            <label class="block text-[11px] font-bold text-yellow-700 mb-1">Свет (₸/кВт·ч)</label>
+                            <input type="number" step="0.01" name="light_rate" class="border border-yellow-200 bg-white rounded-xl p-2.5 w-full text-sm font-bold" placeholder="24.5">
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-bold text-blue-700 mb-1">Хол. вода (₸/м³)</label>
+                            <input type="number" step="0.01" name="water_cold_rate" class="border border-blue-200 bg-white rounded-xl p-2.5 w-full text-sm font-bold" placeholder="17.44">
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-bold text-blue-700 mb-1">Гор. вода (₸/м³)</label>
+                            <input type="number" step="0.01" name="water_hot_rate" class="border border-blue-200 bg-white rounded-xl p-2.5 w-full text-sm font-bold" placeholder="0">
+                        </div>
+                        <div>
+                            <label class="block text-[11px] font-bold text-blue-700 mb-1">Канализация (₸/м³)</label>
+                            <input type="number" step="0.01" name="water_sewer_rate" class="border border-blue-200 bg-white rounded-xl p-2.5 w-full text-sm font-bold" placeholder="17.44">
+                        </div>
+                    </div>
+                    <div class="pt-2 border-t border-gray-200">
+                        <div class="text-xs font-bold text-gray-500 mb-2">Постоянные платежи (₸/мес)</div>
+                        <div class="grid grid-cols-2 gap-2.5">
+                            <div><label class="block text-[11px] text-gray-500">Горгаз</label><input type="number" step="0.01" name="fixed_Горгаз" class="border border-gray-200 bg-white rounded-xl p-2 w-full text-sm font-bold"></div>
+                            <div><label class="block text-[11px] text-gray-500">Мусор</label><input type="number" step="0.01" name="fixed_Мусор" class="border border-gray-200 bg-white rounded-xl p-2 w-full text-sm font-bold"></div>
+                            <div><label class="block text-[11px] text-gray-500">ОСИ Упр</label><input type="number" step="0.01" name="fixed_ОСИ Управление" class="border border-gray-200 bg-white rounded-xl p-2 w-full text-sm font-bold"></div>
+                            <div><label class="block text-[11px] text-gray-500">ОСИ Накоп</label><input type="number" step="0.01" name="fixed_ОСИ Накопление" class="border border-gray-200 bg-white rounded-xl p-2 w-full text-sm font-bold"></div>
+                            <div><label class="block text-[11px] text-gray-500">Домофон</label><input type="number" step="0.01" name="fixed_Домофон" class="border border-gray-200 bg-white rounded-xl p-2 w-full text-sm font-bold"></div>
+                            <div><label class="block text-[11px] text-gray-500">Казахтелеком</label><input type="number" step="0.01" name="fixed_Казахтелеком" class="border border-gray-200 bg-white rounded-xl p-2 w-full text-sm font-bold"></div>
+                        </div>
+                    </div>
+                    <div class="flex justify-end gap-2 pt-2">
+                        <button type="button" id="btn-reset-util-tariff" class="px-4 py-2 bg-white border border-gray-200 rounded-xl text-xs font-bold text-gray-600">Новый</button>
+                        <button type="submit" class="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold">Сохранить тариф</button>
+                    </div>
+                </form>
+
+                <div class="lg:col-span-6 space-y-2.5" id="util-tariffs-list"></div>
+            </div>
             <div class="flex justify-end pt-4 border-t border-gray-100 mt-4">
                 <button class="btn-close-modal px-6 py-2 bg-gray-100 rounded-xl font-bold text-gray-600">Закрыть</button>
             </div>

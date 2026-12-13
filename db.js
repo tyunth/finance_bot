@@ -88,7 +88,20 @@ function initializeTables() {
 
         // Добавляем user_id
         db.run(`CREATE TABLE IF NOT EXISTS utility_readings (
-            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, date TEXT, service_name TEXT, value_read REAL, amount_paid REAL, comment TEXT
+            id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, date TEXT, service TEXT, reading REAL, amount REAL, comment TEXT
+        )`);
+
+        db.run(`CREATE TABLE IF NOT EXISTS utility_tariffs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            name TEXT,
+            effective_from TEXT,
+            light_rate REAL DEFAULT 0,
+            water_cold_rate REAL DEFAULT 0,
+            water_hot_rate REAL DEFAULT 0,
+            water_sewer_rate REAL DEFAULT 0,
+            fixed_json TEXT DEFAULT '{}',
+            created_at TEXT
         )`);
 
         // Добавляем user_id
@@ -251,8 +264,21 @@ function initializeTables() {
         db.run(`ALTER TABLE students ADD COLUMN subscription_price REAL DEFAULT 0`, () => {});
         db.run(`ALTER TABLE lesson_history ADD COLUMN event_id TEXT`, () => {});
 
-        // Миграция для utility_readings (comment)
-        db.run(`ALTER TABLE utility_readings ADD COLUMN comment TEXT`, () => {});
+        // Миграция для utility_readings (комментарий, тарифы, раздельные показания воды)
+        const utilCols = [
+            "service TEXT", "reading TEXT", "amount TEXT", "comment TEXT",
+            "meter_value REAL", "consumption REAL", "tariff_price REAL", "total_cost REAL",
+            "tariff_id INTEGER", "reading_cold REAL", "reading_hot REAL",
+            "consumption_cold REAL", "consumption_hot REAL", "calculated_amount REAL"
+        ];
+        utilCols.forEach(col => {
+            db.run(`ALTER TABLE utility_readings ADD COLUMN ${col}`, () => {});
+        });
+        db.run("CREATE INDEX IF NOT EXISTS idx_utility_user_date ON utility_readings(user_id, date)", () => {});
+
+        migrateUtilitiesDefaults().catch(e => {
+            console.error('Ошибка миграции коммуналки:', e);
+        });
 
         // Сидим базовые категории доходов существующим пользователям, если их ещё нет
         db.all("SELECT telegram_id FROM users WHERE telegram_id IS NOT NULL", (err, users) => {
@@ -718,17 +744,183 @@ async function reorderShoppingList(ids) {
 }
 
 // --- КОММУНАЛКА ---
-async function getUtilityReadings(userId) {
-    return dbAll("SELECT * FROM utility_readings WHERE user_id = ? ORDER BY date DESC", [userId]);
+const DEFAULT_UTILITY_FIXED = {
+    'Горгаз': 650,
+    'Мусор': 480,
+    'ОСИ Управление': 1575,
+    'ОСИ Накопление': 567,
+    'Домофон': 420,
+    'Казахтелеком': 4998
+};
+
+async function migrateUtilitiesDefaults() {
+    const done = await getSetting('migrate_utilities_v2', null);
+    if (done === '1') return;
+
+    // Парсим "Хол: X, Гор: Y" в структурированные колонки у старых записей воды
+    const waterRows = await dbAll(
+        "SELECT id, comment FROM utility_readings WHERE service = 'Кызылжар су' AND reading_cold IS NULL AND comment IS NOT NULL"
+    );
+    for (const row of waterRows) {
+        const mCold = String(row.comment).match(/Хол:\s*([0-9.,]+)/i);
+        const mHot = String(row.comment).match(/Гор:\s*([0-9.,]+)/i);
+        const cold = mCold ? parseFloat(mCold[1].replace(',', '.')) : null;
+        const hot = mHot ? parseFloat(mHot[1].replace(',', '.')) : null;
+        if (cold !== null || hot !== null) {
+            await dbRun(
+                "UPDATE utility_readings SET reading_cold = ?, reading_hot = ? WHERE id = ?",
+                [cold, hot, row.id]
+            );
+        }
+    }
+
+    // Создаём стартовый профиль тарифов пользователям с записями или админам, если тарифов ещё нет
+    const userIds = await dbAll("SELECT DISTINCT user_id FROM utility_readings WHERE user_id IS NOT NULL");
+    const admins = await dbAll("SELECT telegram_id FROM users WHERE role = 'admin' AND telegram_id IS NOT NULL");
+    const targets = new Set([
+        ...userIds.map(u => u.user_id),
+        ...admins.map(a => a.telegram_id)
+    ]);
+
+    for (const uid of targets) {
+        const hasTariff = await dbGet("SELECT id FROM utility_tariffs WHERE user_id = ? LIMIT 1", [uid]);
+        if (!hasTariff) {
+            await saveUtilityTariff(uid, {
+                name: 'Тариф 2025 (Базовый)',
+                effective_from: '2025-01',
+                light_rate: 24.5,
+                water_cold_rate: 17.44,
+                water_hot_rate: 0,
+                water_sewer_rate: 17.44,
+                fixed: { ...DEFAULT_UTILITY_FIXED }
+            });
+        }
+    }
+
+    await setSetting('migrate_utilities_v2', '1');
 }
+
+async function getUtilityTariffs(userId) {
+    const rows = await dbAll(
+        "SELECT * FROM utility_tariffs WHERE user_id = ? ORDER BY effective_from DESC, id DESC",
+        [userId]
+    );
+    return rows.map(r => {
+        let fixed = { ...DEFAULT_UTILITY_FIXED };
+        try {
+            if (r.fixed_json) fixed = { ...DEFAULT_UTILITY_FIXED, ...JSON.parse(r.fixed_json) };
+        } catch (e) {}
+        return { ...r, fixed };
+    });
+}
+
+async function saveUtilityTariff(userId, data) {
+    const {
+        id, name, effective_from, light_rate, water_cold_rate, water_hot_rate, water_sewer_rate, fixed
+    } = data;
+    const cleanName = String(name || 'Тариф').trim();
+    const eff = String(effective_from || '').trim();
+    const fixedJson = JSON.stringify(fixed || DEFAULT_UTILITY_FIXED);
+    const now = new Date().toISOString();
+
+    if (id) {
+        await dbRun(
+            `UPDATE utility_tariffs
+             SET name = ?, effective_from = ?, light_rate = ?, water_cold_rate = ?, water_hot_rate = ?, water_sewer_rate = ?, fixed_json = ?
+             WHERE id = ? AND user_id = ?`,
+            [
+                cleanName, eff,
+                parseFloat(light_rate) || 0,
+                parseFloat(water_cold_rate) || 0,
+                parseFloat(water_hot_rate) || 0,
+                parseFloat(water_sewer_rate) || 0,
+                fixedJson, id, userId
+            ]
+        );
+        return dbGet("SELECT * FROM utility_tariffs WHERE id = ?", [id]);
+    }
+
+    const res = await dbRun(
+        `INSERT INTO utility_tariffs
+         (user_id, name, effective_from, light_rate, water_cold_rate, water_hot_rate, water_sewer_rate, fixed_json, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+            userId, cleanName, eff,
+            parseFloat(light_rate) || 0,
+            parseFloat(water_cold_rate) || 0,
+            parseFloat(water_hot_rate) || 0,
+            parseFloat(water_sewer_rate) || 0,
+            fixedJson, now
+        ]
+    );
+    return dbGet("SELECT * FROM utility_tariffs WHERE id = ?", [res.lastID]);
+}
+
+async function deleteUtilityTariff(userId, id) {
+    return dbRun("DELETE FROM utility_tariffs WHERE id = ? AND user_id = ?", [id, userId]);
+}
+
+async function getUtilityReadings(userId) {
+    return dbAll("SELECT * FROM utility_readings WHERE user_id = ? ORDER BY date DESC, id ASC", [userId]);
+}
+
 async function addUtilityReading(userId, data) {
-    const { date, service, reading, amount, comment } = data;
+    const {
+        date, service, reading, amount, comment,
+        consumption, tariff_price, calculated_amount, tariff_id,
+        reading_cold, reading_hot, consumption_cold, consumption_hot
+    } = data;
+    const numAmount = parseFloat(amount) || 0;
+    const numReading = reading !== undefined && reading !== '' && reading !== null ? parseFloat(reading) : 0;
+    const numCons = consumption !== undefined && consumption !== '' && consumption !== null ? parseFloat(consumption) : null;
+    const numTariff = tariff_price !== undefined && tariff_price !== '' && tariff_price !== null ? parseFloat(tariff_price) : null;
+    const numCalc = calculated_amount !== undefined && calculated_amount !== '' && calculated_amount !== null ? parseFloat(calculated_amount) : null;
+    const numCold = reading_cold !== undefined && reading_cold !== '' && reading_cold !== null ? parseFloat(reading_cold) : null;
+    const numHot = reading_hot !== undefined && reading_hot !== '' && reading_hot !== null ? parseFloat(reading_hot) : null;
+    const numConsCold = consumption_cold !== undefined && consumption_cold !== '' && consumption_cold !== null ? parseFloat(consumption_cold) : null;
+    const numConsHot = consumption_hot !== undefined && consumption_hot !== '' && consumption_hot !== null ? parseFloat(consumption_hot) : null;
+
     return dbRun(
-        `INSERT INTO utility_readings (user_id, date, service, reading, amount, comment) VALUES (?, ?, ?, ?, ?, ?)`,
-        [userId, date, service, reading || 0, amount, comment]
+        `INSERT INTO utility_readings
+         (user_id, date, service, reading, amount, comment, meter_value, consumption, tariff_price, total_cost, calculated_amount, tariff_id, reading_cold, reading_hot, consumption_cold, consumption_hot)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+            userId, date, service, numReading, numAmount, comment || '',
+            numReading, numCons, numTariff, numAmount, numCalc, tariff_id || null,
+            numCold, numHot, numConsCold, numConsHot
+        ]
     );
 }
-async function deleteUtilityReading(id) {
+
+async function saveUtilityMonth(userId, { date, tariffId, items }) {
+    if (!date || !/^\d{4}-\d{2}$/.test(date)) {
+        throw new Error('Некорректный формат месяца (ожидается YYYY-MM)');
+    }
+    await dbRun("DELETE FROM utility_readings WHERE user_id = ? AND date = ?", [userId, date]);
+    for (const item of (items || [])) {
+        const hasAmount = parseFloat(item.amount) > 0;
+        const hasMeter = item.reading !== '' && item.reading !== null && item.reading !== undefined;
+        const hasWater = (item.reading_cold !== '' && item.reading_cold !== null && item.reading_cold !== undefined)
+            || (item.reading_hot !== '' && item.reading_hot !== null && item.reading_hot !== undefined);
+        if (hasAmount || hasMeter || hasWater) {
+            await addUtilityReading(userId, {
+                ...item,
+                date,
+                tariff_id: tariffId || null
+            });
+        }
+    }
+    return true;
+}
+
+async function deleteUtilityMonth(userId, date) {
+    return dbRun("DELETE FROM utility_readings WHERE user_id = ? AND date = ?", [userId, date]);
+}
+
+async function deleteUtilityReading(id, userId = null) {
+    if (userId) {
+        return dbRun("DELETE FROM utility_readings WHERE id = ? AND user_id = ?", [id, userId]);
+    }
     return dbRun("DELETE FROM utility_readings WHERE id = ?", [id]);
 }
 
@@ -1278,6 +1470,8 @@ module.exports = {
     updateShoppingItem,
 
     getUtilityReadings, addUtilityReading, deleteUtilityReading,
+    saveUtilityMonth, deleteUtilityMonth,
+    getUtilityTariffs, saveUtilityTariff, deleteUtilityTariff,
     getLessonCount, payDebt,
     getTodos, addTodo, toggleTodo, deleteTodo,
     addLessonHistory, checkLessonHistoryExists,
