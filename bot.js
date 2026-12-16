@@ -137,6 +137,22 @@ bot.hears(['Меню', 'menu'], async (ctx) => {
 
 
 
+bot.catch((err, ctx) => {
+    console.error(`Telegraf error for update ${ctx?.update?.update_id}:`, err);
+    if (ctx?.chat?.id) {
+        ctx.reply('⚠️ Произошла внутренняя ошибка при обработке запроса. Попробуй повторить или пришли данные заново.').catch(() => {});
+    }
+});
+
+process.on('unhandledRejection', (reason) => {
+    console.error('Unhandled Promise Rejection:', reason);
+});
+
+process.on('uncaughtException', (err) => {
+    console.error('Uncaught Exception, restarting via PM2:', err);
+    process.exit(1);
+});
+
 bot.launch().then(() => console.log('🚀 Bot V2 Full Power started'));
 
 process.once('SIGINT', () => bot.stop('SIGINT'));

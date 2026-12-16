@@ -63,64 +63,148 @@ async function sendReceiptPreview(ctx) {
     }
 }
 
+async function safeEditStatus(ctx, msg, text, extra = {}) {
+    try {
+        await ctx.telegram.editMessageText(ctx.chat.id, msg.message_id, null, text, extra);
+    } catch (e) {
+        if (String(e?.description || e?.message || '').includes('message is not modified')) return;
+        await ctx.reply(text, extra).catch(() => {});
+    }
+}
+
+function buildReceiptFailureMessage(result) {
+    const type = result?.errorType || 'api_error';
+    const status = result?.status;
+    let text = '';
+
+    if (type === 'api_overloaded') {
+        text = `⚠️ Проблема на стороне Gemini API (код ${status || 503}: сервис перегружен).\nФото в порядке — модель временно не отвечает.\n\nПодожди пару секунд и нажми «Повторить» или отправь чек позже.`;
+    } else if (type === 'api_timeout') {
+        text = `⏱ Сервер Gemini не ответил вовремя (таймаут).\n\nПопробуй нажать «Повторить» или отправить фото чуть позже.`;
+    } else if (type === 'bad_photo') {
+        text = `📷 Gemini API ответил, но не смог разобрать чек на этом фото (нечёткий текст, обрезан край или это не чек).\n\nОтправь более чёткое фото или попробуй ещё раз.`;
+    } else {
+        text = `⚠️ Ошибка Gemini API${status ? ` (код ${status})` : ''}: не удалось обработать запрос.\n\nДело не в фото — попробуй повторить чуть позже.`;
+    }
+
+    const buttons = Markup.inlineKeyboard([
+        [Markup.button.callback('🔄 Повторить распознавание', 'receipt_retry')],
+        [Markup.button.callback('❌ Отмена', 'receipt_retry_cancel')]
+    ]);
+
+    return { text, buttons };
+}
+
+async function processReceiptPhoto(ctx, fileId, statusMsg) {
+    const fileLink = await ctx.telegram.getFileLink(fileId);
+    const response = await axios.get(fileLink.href, {
+        responseType: 'arraybuffer',
+        timeout: 15000
+    });
+    const buffer = Buffer.from(response.data);
+    const hrefLower = String(fileLink.href || '').toLowerCase();
+    const mimeType = hrefLower.endsWith('.png')
+        ? 'image/png'
+        : (hrefLower.endsWith('.webp') ? 'image/webp' : 'image/jpeg');
+
+    const userCategories = await db.getUserCategories(ctx.from.id, 'expense');
+    await safeEditStatus(ctx, statusMsg, '🧠 Анализирую товары...');
+
+    const result = await ai.parseReceipt(buffer, userCategories, mimeType);
+    if (!result || !result.ok) {
+        ctx.session.retry_receipt = { fileId, ts: Date.now() };
+        delete ctx.session.temp_receipt;
+        ctx.session.awaiting_shop_name = false;
+
+        const { text, buttons } = buildReceiptFailureMessage(result);
+        await safeEditStatus(ctx, statusMsg, text, buttons);
+        return;
+    }
+
+    delete ctx.session.retry_receipt;
+    const data = result.data;
+    ctx.session.temp_receipt = { data, photo_file_id: fileId };
+    await ctx.telegram.deleteMessage(ctx.chat.id, statusMsg.message_id).catch(() => {});
+
+    // Проверка магазина
+    const rawName = data.shop.name;
+
+    let aliasRow = null;
+    try {
+        const rows = await db.dbAll('SELECT brand_name FROM shop_aliases WHERE raw_name = ? AND user_id = ?', [rawName, ctx.from.id]);
+        aliasRow = rows[0];
+    } catch (e) {
+        console.error('DB Alias Error:', e);
+    }
+
+    if (aliasRow) {
+        ctx.session.temp_receipt.brandName = aliasRow.brand_name;
+        await sendReceiptPreview(ctx);
+    } else {
+        ctx.session.awaiting_shop_name = true;
+
+        await ctx.reply(
+            `🧐 Я впервые вижу магазин: *"${escape(rawName)}"* \n\nКак называть его в отчетах? \\(Например: *Магнум*\\)\n\n_Напиши название или нажми кнопку, чтобы оставить как есть\\._`,
+            {
+                parse_mode: 'MarkdownV2',
+                ...Markup.inlineKeyboard([
+                    Markup.button.callback('Оставить оригинальное', 'shop_alias_skip')
+                ])
+            }
+        );
+    }
+}
+
 // 1. Обработка ФОТО
 bot.on('photo', async (ctx) => {
+    let statusMsg = null;
     try {
-        const msg = await ctx.reply('👀 Смотрю на чек...');
-        
+        statusMsg = await ctx.reply('👀 Смотрю на чек...');
         const photo = ctx.message.photo.pop();
-        const fileLink = await ctx.telegram.getFileLink(photo.file_id);
-        const response = await axios.get(fileLink.href, { responseType: 'arraybuffer' });
-        const buffer = Buffer.from(response.data);
-        const userCategories = await db.getUserCategories(ctx.from.id, 'expense');
-
-        await ctx.telegram.editMessageText(ctx.chat.id, msg.message_id, null, '🧠 Анализирую товары...');
-        const data = await ai.parseReceipt(buffer, userCategories);
-
-        if (!data) return ctx.editMessageText('❌ ИИ не смог прочитать чек.');
-
-        ctx.session.temp_receipt = { data: data, photo_file_id: photo.file_id };
-        await ctx.telegram.deleteMessage(ctx.chat.id, msg.message_id);
-
-        // Проверка магазина
-        const rawName = data.shop.name; 
-        
-        // Используем dbGet (если его нет в db.js, замените на const rows = await db.dbAll(...); const aliasRow = rows[0];)
-        let aliasRow = null;
-        try {
-            const rows = await db.dbAll('SELECT brand_name FROM shop_aliases WHERE raw_name = ? AND user_id = ?', [rawName, ctx.from.id]);
-            aliasRow = rows[0];
-        } catch (e) {
-            console.error('DB Alias Error:', e);
-        }
-
-        if (aliasRow) {
-            ctx.session.temp_receipt.brandName = aliasRow.brand_name;
-            await sendReceiptPreview(ctx);
-        } else {
-            ctx.session.awaiting_shop_name = true;
-
-            // Тут используем MarkdownV2 и экранирование
-            await ctx.reply(
-                `🧐 Я впервые вижу магазин: *"${escape(rawName)}"* \n\nКак называть его в отчетах? \\(Например: *Магнум*\\)\n\n_Напиши название или нажми кнопку, чтобы оставить как есть\\._`,
-                {
-                    parse_mode: 'MarkdownV2',
-                    ...Markup.inlineKeyboard([
-                        Markup.button.callback('Оставить оригинальное', 'shop_alias_skip')
-                    ])
-                }
-            );
-        }
-
+        await processReceiptPhoto(ctx, photo.file_id, statusMsg);
     } catch (e) {
-        console.error(e);
-        ctx.reply('Ошибка обработки чека: ' + e.message);
+        console.error('Receipt photo handler error:', e);
+        const isTimeout = e?.code === 'ECONNABORTED' || e?.code === 'ETIMEDOUT';
+        const errText = isTimeout
+            ? '⏱ Не удалось скачать фото от Telegram (таймаут). Отправь фото ещё раз.'
+            : `⚠️ Ошибка обработки чека: ${e.message}. Отправь фото ещё раз.`;
+        if (statusMsg) {
+            await safeEditStatus(ctx, statusMsg, errText);
+        } else {
+            await ctx.reply(errText).catch(() => {});
+        }
     }
+});
+
+bot.action('receipt_retry', async (ctx) => {
+    await ctx.answerCbQuery().catch(() => {});
+    const retry = ctx.session.retry_receipt;
+    if (!retry?.fileId) {
+        return ctx.editMessageText('⚠️ Данные фото устарели. Отправь новое фото чека.').catch(() => {});
+    }
+    const statusMsg = ctx.callbackQuery.message;
+    try {
+        await safeEditStatus(ctx, statusMsg, '🔄 Повторно отправляю чек в ИИ...');
+        await processReceiptPhoto(ctx, retry.fileId, statusMsg);
+    } catch (e) {
+        console.error('Receipt retry error:', e);
+        await safeEditStatus(ctx, statusMsg, `⚠️ Не удалось повторить: ${e.message}. Пришли фото заново.`);
+    }
+});
+
+bot.action('receipt_retry_cancel', async (ctx) => {
+    delete ctx.session.retry_receipt;
+    await ctx.answerCbQuery('Отменено').catch(() => {});
+    await ctx.editMessageText('❌ Распознавание отменено. Можешь прислать новое фото в любой момент.').catch(() => {});
 });
 
 // 2. Обработка ТЕКСТА (Алиас)
 bot.on('text', async (ctx, next) => {
     if (!ctx.session.awaiting_shop_name) return next();
+    if (!ctx.session.temp_receipt?.data?.shop) {
+        ctx.session.awaiting_shop_name = false;
+        return next();
+    }
 
     const newBrandName = ctx.message.text;
     const rawName = ctx.session.temp_receipt.data.shop.name;
