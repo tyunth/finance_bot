@@ -46,9 +46,8 @@ function fileToGenerativePart(buffer, mimeType) {
     };
 }
 
-const RECEIPT_MODELS = ["gemini-2.5-flash", "gemini-2.5-flash-lite"];
+const RECEIPT_MODELS = ["gemini-3-flash-preview", "gemini-2.5-flash", "gemini-3.5-flash-lite"];
 const REQUEST_TIMEOUT_MS = 20000;
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function classifyAiError(error) {
     const status = error?.status || error?.response?.status || null;
@@ -102,26 +101,14 @@ async function parseReceipt(imageBuffer, categories, mimeType = "image/jpeg") {
 
     for (let i = 0; i < RECEIPT_MODELS.length; i++) {
         const modelName = RECEIPT_MODELS[i];
-        const maxAttempts = i === 0 ? 2 : 1;
-
-        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-            try {
-                const res = await callReceiptModel(modelName, prompt, imagePart);
-                if (res.ok) return res;
-                lastFailure = res;
-                // Если фото не распозналось (модель ответила, но чек пустой) — попробуем резервную модель, иначе стоп
-                break;
-            } catch (error) {
-                const info = classifyAiError(error);
-                lastFailure = info;
-                console.error(`AI Receipt Error (${modelName}, attempt ${attempt}):`, error);
-
-                if (info.isTransient && attempt < maxAttempts) {
-                    await sleep(1200);
-                    continue;
-                }
-                break;
-            }
+        try {
+            const res = await callReceiptModel(modelName, prompt, imagePart);
+            if (res.ok) return res;
+            lastFailure = res;
+        } catch (error) {
+            const info = classifyAiError(error);
+            lastFailure = info;
+            console.error(`AI Receipt Error (${modelName}):`, error);
         }
     }
 
