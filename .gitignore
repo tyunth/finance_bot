@@ -8,4 +8,5 @@ index.hmtl
 finance.db
 finance.db-journal
 *.log
+*.mp4
 .DS_Store
