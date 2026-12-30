@@ -2449,10 +2449,25 @@ function openTxModal(tx = null) {
     modal.classList.add('flex');
 }
 
-// --- ТРАТЫ ИЗ БУДУЩЕГО И ФОТО ЧЕКОВ ---
+// --- ТРАТЫ ИЗ БУДУЩЕГО, ПРОШЛЫЕ ЧЕКИ И ФОТО ---
+function isAnomalousDateTx(t, today) {
+    const txDateStr = String(t?.date || '').slice(0, 10);
+    if (!txDateStr) return false;
+    if (txDateStr > today) return true;
+    if (t.receipt_id && t.receipt_created_at) {
+        const createdStr = String(t.receipt_created_at).slice(0, 10);
+        const txMs = Date.parse(txDateStr);
+        const createdMs = Date.parse(createdStr);
+        if (!Number.isNaN(txMs) && !Number.isNaN(createdMs)) {
+            return (createdMs - txMs) / 86400000 > 14;
+        }
+    }
+    return false;
+}
+
 function updateFutureTxBadge() {
     const today = formatDateISO(new Date());
-    const count = STATE.transactions.filter(t => String(t.date || '').slice(0, 10) > today).length;
+    const count = STATE.transactions.filter(t => isAnomalousDateTx(t, today)).length;
     const badge = document.getElementById('future-tx-count');
     const btn = document.getElementById('btn-open-future-tx');
     if (badge) {
@@ -2577,7 +2592,7 @@ async function loadFutureTransactions() {
         const items = await API.finance.getFutureTransactions(today);
 
         if (!items.length) {
-            container.innerHTML = '<div class="text-center py-10 text-gray-400 font-medium">🎉 Траты из будущего отсутствуют</div>';
+            container.innerHTML = '<div class="text-center py-10 text-gray-400 font-medium">🎉 Будущие и прошлые чеки с аномальной датой отсутствуют</div>';
             return;
         }
 
@@ -2594,15 +2609,21 @@ async function loadFutureTransactions() {
                 const first = list[0];
                 const receiptId = first.receipt_id;
                 const receiptDateVal = String(first.receipt_date || first.date || today).slice(0, 10);
+                const createdDateVal = first.receipt_created_at ? String(first.receipt_created_at).slice(0, 10) : '';
+                const isFuture = receiptDateVal > today || list.some(x => String(x.date || '').slice(0, 10) > today);
+                const suggestedDate = (!isFuture && createdDateVal) ? createdDateVal : today;
+                const kindBadge = isFuture
+                    ? '<span class="px-2 py-0.5 bg-amber-200/80 text-amber-900 rounded-md text-[11px] font-bold">⏳ Из будущего</span>'
+                    : '<span class="px-2 py-0.5 bg-indigo-100 text-indigo-800 rounded-md text-[11px] font-bold">🕰 Прошлый чек</span>';
                 htmlParts.push(`
-                    <div class="border border-amber-200 bg-amber-50/40 rounded-2xl p-4 space-y-4" data-receipt-group="${receiptId}">
-                        <div class="flex flex-wrap justify-between items-center gap-3 pb-3 border-b border-amber-100">
+                    <div class="border ${isFuture ? 'border-amber-200 bg-amber-50/40' : 'border-indigo-200 bg-indigo-50/30'} rounded-2xl p-4 space-y-4" data-receipt-group="${receiptId}">
+                        <div class="flex flex-wrap justify-between items-center gap-3 pb-3 border-b ${isFuture ? 'border-amber-100' : 'border-indigo-100'}">
                             <div>
-                                <div class="font-bold text-gray-900">🧾 Чек #${receiptId} ${first.receipt_shop ? `— ${escapeHtml(first.receipt_shop)}` : ''}</div>
-                                <div class="text-xs text-gray-500">Дата в чеке: <b>${escapeHtml(receiptDateVal)}</b>${first.receipt_total ? ` • Итого: <b>${formatCurrency(first.receipt_total)}</b>` : ''} • Позиций из будущего: ${list.length}</div>
+                                <div class="font-bold text-gray-900 flex flex-wrap items-center gap-2">🧾 Чек #${receiptId} ${first.receipt_shop ? `— ${escapeHtml(first.receipt_shop)}` : ''} ${kindBadge}</div>
+                                <div class="text-xs text-gray-500">Дата в чеке: <b>${escapeHtml(receiptDateVal)}</b>${createdDateVal ? ` • Загружен: <b>${escapeHtml(createdDateVal)}</b>` : ''}${first.receipt_total ? ` • Итого: <b>${formatCurrency(first.receipt_total)}</b>` : ''} • Позиций: ${list.length}</div>
                             </div>
                             <div class="flex flex-wrap items-center gap-2">
-                                <input type="date" class="js-receipt-bulk-date border border-amber-200 bg-white rounded-xl px-3 py-1.5 text-xs font-bold" value="${escapeHtml(today)}">
+                                <input type="date" class="js-receipt-bulk-date border border-amber-200 bg-white rounded-xl px-3 py-1.5 text-xs font-bold" value="${escapeHtml(suggestedDate)}">
                                 <button type="button" class="js-future-fix-receipt-date px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold" data-receipt-id="${receiptId}">Применить дату ко всему чеку</button>
                             </div>
                         </div>

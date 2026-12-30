@@ -62,6 +62,7 @@ router.get('/transactions', safeHandler(async (req, res) => {
         SELECT t.*,
                r.shop_name AS receipt_shop,
                r.date AS receipt_date,
+               r.created_at AS receipt_created_at,
                r.total_sum AS receipt_total,
                CASE WHEN r.photo_file_id IS NOT NULL AND r.photo_file_id != '' THEN 1 ELSE 0 END AS has_receipt_photo
         FROM transactions t
@@ -72,19 +73,27 @@ router.get('/transactions', safeHandler(async (req, res) => {
     res.json(rows);
 }));
 
-// Транзакции из будущего (например, при неверно прочитанной дате чека)
+// Траты из будущего и прошлые чеки с сильно расходящейся датой загрузки (>14 дней)
 router.get('/transactions/future', safeHandler(async (req, res) => {
     const today = /^\d{4}-\d{2}-\d{2}$/.test(req.query.today || '') ? req.query.today : getLocalDateISO();
     const rows = await db.dbAll(`
         SELECT t.*,
                r.shop_name AS receipt_shop,
                r.date AS receipt_date,
+               r.created_at AS receipt_created_at,
                r.total_sum AS receipt_total,
                CASE WHEN r.photo_file_id IS NOT NULL AND r.photo_file_id != '' THEN 1 ELSE 0 END AS has_receipt_photo
         FROM transactions t
         LEFT JOIN receipts r ON t.receipt_id = r.id
-        WHERE t.user_id = ? AND substr(t.date, 1, 10) > ?
-        ORDER BY t.date ASC, t.id DESC
+        WHERE t.user_id = ? AND (
+            substr(t.date, 1, 10) > ?
+            OR (
+                t.receipt_id IS NOT NULL
+                AND r.created_at IS NOT NULL
+                AND julianday(substr(r.created_at, 1, 10)) - julianday(substr(t.date, 1, 10)) > 14
+            )
+        )
+        ORDER BY t.date DESC, t.id DESC
     `, [req.userId, today]);
     res.json(rows);
 }));

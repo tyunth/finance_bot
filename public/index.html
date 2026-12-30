@@ -75,7 +75,7 @@
                     <div class="flex flex-wrap gap-2">
                          <button id="btn-open-receipts" class="h-[42px] px-4 bg-white border border-gray-200 text-gray-600 hover:text-blue-600 rounded-xl text-xs font-bold">🧾 Чеки</button>
                          <button id="btn-open-categories" class="h-[42px] px-4 bg-white border border-gray-200 text-gray-600 hover:text-blue-600 rounded-xl text-xs font-bold">📂 Категории</button>
-                         <button id="btn-open-future-tx" class="h-[42px] px-4 bg-white border border-gray-200 text-gray-600 hover:text-amber-600 rounded-xl text-xs font-bold flex items-center gap-1.5">⏳ Будущие <span id="future-tx-count" class="bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded-md text-[11px]">0</span></button>
+                         <button id="btn-open-future-tx" class="h-[42px] px-4 bg-white border border-gray-200 text-gray-600 hover:text-amber-600 rounded-xl text-xs font-bold flex items-center gap-1.5">⏳ Будущие/прошлые <span id="future-tx-count" class="bg-gray-100 text-gray-600 px-1.5 py-0.5 rounded-md text-[11px]">0</span></button>
                          <button id="btn-open-trash" class="h-[42px] px-4 bg-white border border-gray-200 text-gray-600 hover:text-blue-600 rounded-xl text-xs font-bold">🗑 Корзина</button>
                          <button id="snow-toggle-btn" class="h-[42px] w-[130px] bg-white border border-gray-200 text-gray-400 rounded-xl text-xs font-bold">❄️ Снег</button>
                     </div>
@@ -959,8 +959,8 @@
         <div class="bg-white p-6 rounded-[2rem] shadow-2xl w-full max-w-6xl max-h-[90vh] flex flex-col">
             <div class="flex justify-between items-start gap-4 mb-4">
                 <div>
-                    <h2 class="text-2xl font-bold text-gray-900">⏳ Траты из будущего</h2>
-                    <p class="text-xs text-gray-500 mt-1">Операции с датой позже сегодняшней — обычно появляются, если чек распознался с неверной датой или суммами.</p>
+                    <h2 class="text-2xl font-bold text-gray-900">⏳ Будущие и прошлые чеки</h2>
+                    <p class="text-xs text-gray-500 mt-1">Операции с датой позже сегодняшней, а также чеки, где дата чека отличается от даты загрузки больше чем на 14 дней.</p>
                 </div>
                 <button class="btn-close-modal text-3xl text-gray-400 hover:text-gray-600 leading-none">&times;</button>
             </div>

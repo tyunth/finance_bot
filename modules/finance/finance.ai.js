@@ -9,6 +9,7 @@ const SYSTEM_PROMPT_RECEIPT = `
     
     ВХОДНЫЕ ДАННЫЕ:
     1. Список доступных категорий пользователя: [{{CATEGORIES}}].
+    2. Текущая дата: {{TODAY}} (год: {{YEAR}}, месяц: {{MONTH}}).
     
     ИНСТРУКЦИИ:
     1. Магазин: Найди название и Адрес (улица, дом). Если адреса нет, оставь пустым.
@@ -20,6 +21,10 @@ const SYSTEM_PROMPT_RECEIPT = `
        - total_sum: Итоговая сумма, написанная внизу чека.
        - calculated_sum: Просуммируй стоимость всех найденных тобой позиций.
        - Если скидка указана отдельной строкой, НЕ включай её в позиции, но укажи в поле discount.
+    4. Дата чека (КРИТИЧНО):
+       - Чек почти всегда пробит в текущем месяце и году ({{YEAR}}-{{MONTH}}), либо в конце прошлого месяца — если сегодня 1–4 число (пользователь иногда загружает чеки через 2–3 дня).
+       - Обязательно сверяйся с текущей датой {{TODAY}}. В чековой ленте не путай цифры «6» / «3» / «0» (не возвращай 2006, 2020 или 2023 вместо {{YEAR}}, и не ставь дату из будущего позже {{TODAY}}).
+       - Если год или месяц на фото плохо читаются или явно противоречат {{TODAY}}, ставь реальный год {{YEAR}} и актуальный месяц (или "{{TODAY}}", если дата не читается).
     
     ВЕРНИ ТОЛЬКО JSON В ТАКОМ ФОРМАТЕ:
     {
@@ -94,7 +99,13 @@ async function callReceiptModel(modelName, prompt, imagePart) {
 
 async function parseReceipt(imageBuffer, categories, mimeType = "image/jpeg") {
     const categoriesStr = categories.join(', ');
-    const prompt = SYSTEM_PROMPT_RECEIPT.replace('{{CATEGORIES}}', categoriesStr);
+    const nowKz = new Date(Date.now() + 5 * 3600 * 1000).toISOString().slice(0, 10);
+    const [year, month] = nowKz.split('-');
+    const prompt = SYSTEM_PROMPT_RECEIPT
+        .replace('{{CATEGORIES}}', categoriesStr)
+        .replaceAll('{{TODAY}}', nowKz)
+        .replaceAll('{{YEAR}}', year)
+        .replaceAll('{{MONTH}}', month);
     const imagePart = fileToGenerativePart(imageBuffer, mimeType);
 
     let lastFailure = { errorType: 'api_error', status: null, message: 'Неизвестная ошибка' };
