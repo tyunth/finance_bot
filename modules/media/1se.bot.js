@@ -20,10 +20,17 @@ const TARGET_TIMESCALE = '15360';
 const FONT_PATH = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
 const CONCAT_BATCH_SIZE = 25;
 
+const MONTHS_RU_GENITIVE = [
+    'января', 'февраля', 'марта', 'апреля', 'мая', 'июня',
+    'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'
+];
+
 function formatDateLabel(dateStr) {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || ''));
     if (!m) return String(dateStr || '');
-    return `${m[3]}.${m[2]}.${m[1]}`;
+    const monthName = MONTHS_RU_GENITIVE[Number(m[2]) - 1];
+    if (!monthName) return String(dateStr || '');
+    return `${Number(m[3])} ${monthName}`;
 }
 
 async function probeStreams(filePath) {
@@ -175,7 +182,7 @@ bot.on('video', async (ctx) => {
             [ctx.from.id, filePath, dateStr]
         );
 
-        await ctx.telegram.editMessageText(ctx.chat.id, msg.message_id, null, `✅ Сохранил! Это твой ${formatDateLabel(dateStr)}.`);
+        await ctx.telegram.editMessageText(ctx.chat.id, msg.message_id, null, `✅ Сохранил! Это твой ${dateStr} (${formatDateLabel(dateStr)}).`);
     } catch (e) {
         console.error('1se save error:', e);
         fs.rmSync(rawPath, { force: true });
