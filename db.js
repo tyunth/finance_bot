@@ -182,6 +182,29 @@ function initializeTables() {
         )`);
         db.run("ALTER TABLE one_second_videos ADD COLUMN is_automatic INTEGER DEFAULT 0", () => {});
 
+        // --- СПОРТ: ЛОГИ И СОБЫТИЯ ---
+        db.run(`CREATE TABLE IF NOT EXISTS sport_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            exercise_name TEXT,
+            date TEXT,
+            count INTEGER DEFAULT 0,
+            is_done INTEGER DEFAULT 0
+        )`);
+        db.run("ALTER TABLE sport_logs ADD COLUMN hang_count INTEGER DEFAULT 0", () => {});
+        db.run("ALTER TABLE sport_logs ADD COLUMN updated_at TEXT", () => {});
+
+        db.run(`CREATE TABLE IF NOT EXISTS sport_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            user_id INTEGER,
+            date TEXT,
+            exercise TEXT,
+            delta INTEGER DEFAULT 0,
+            is_hang INTEGER DEFAULT 0,
+            source TEXT DEFAULT 'bot',
+            created_at TEXT
+        )`);
+
         // --- СПОРТ: ВЫХОДНЫЕ ДНИ ---
         db.run(`CREATE TABLE IF NOT EXISTS sport_rest_days (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1420,6 +1443,115 @@ async function setUserPassword(id, hashedPassword) {
     return dbRun('UPDATE users SET password = ? WHERE id = ?', [hashedPassword, id]);
 }
 
+// --- СПОРТ: ЛОГИ, СОБЫТИЯ И СТАТИСТИКА ---
+async function logSportEvent(userId, date, exercise, delta, { isHang = 0, source = 'bot' } = {}) {
+    const now = new Date().toISOString();
+    const numDelta = parseInt(delta) || 0;
+    const hangInc = isHang ? 1 : 0;
+
+    await dbRun(
+        `INSERT INTO sport_events (user_id, date, exercise, delta, is_hang, source, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        [userId, date, exercise, numDelta, hangInc, source, now]
+    );
+
+    const existing = await dbGet(
+        'SELECT id, count, hang_count FROM sport_logs WHERE user_id = ? AND date = ? AND exercise_name = ?',
+        [userId, date, exercise]
+    );
+
+    if (existing) {
+        const newCount = (existing.count || 0) + numDelta;
+        const newHang = (existing.hang_count || 0) + hangInc;
+        await dbRun(
+            'UPDATE sport_logs SET count = ?, hang_count = ?, is_done = 1, updated_at = ? WHERE id = ?',
+            [newCount, newHang, now, existing.id]
+        );
+    } else {
+        await dbRun(
+            `INSERT INTO sport_logs (user_id, exercise_name, date, count, is_done, hang_count, updated_at)
+             VALUES (?, ?, ?, ?, 1, ?, ?)`,
+            [userId, exercise, date, numDelta, hangInc, now]
+        );
+    }
+}
+
+async function undoLastSportEvent(userId, date, exercise) {
+    const lastEv = await dbGet(
+        'SELECT * FROM sport_events WHERE user_id = ? AND date = ? AND exercise = ? ORDER BY id DESC LIMIT 1',
+        [userId, date, exercise]
+    );
+    if (!lastEv) return null;
+
+    await dbRun('DELETE FROM sport_events WHERE id = ?', [lastEv.id]);
+
+    const agg = await dbGet(
+        `SELECT COUNT(*) as ev_cnt,
+                COALESCE(SUM(delta), 0) as total_count,
+                COALESCE(SUM(is_hang), 0) as total_hang
+         FROM sport_events
+         WHERE user_id = ? AND date = ? AND exercise = ?`,
+        [userId, date, exercise]
+    );
+
+    const now = new Date().toISOString();
+    if (!agg || agg.ev_cnt === 0) {
+        await dbRun(
+            'DELETE FROM sport_logs WHERE user_id = ? AND date = ? AND exercise_name = ?',
+            [userId, date, exercise]
+        );
+    } else {
+        await dbRun(
+            'UPDATE sport_logs SET count = ?, hang_count = ?, is_done = 1, updated_at = ? WHERE user_id = ? AND date = ? AND exercise_name = ?',
+            [agg.total_count, agg.total_hang, now, userId, date, exercise]
+        );
+    }
+
+    return lastEv;
+}
+
+async function getSportDayStats(userId, date) {
+    const [logs, events, isRest] = await Promise.all([
+        dbAll('SELECT * FROM sport_logs WHERE user_id = ? AND date = ?', [userId, date]),
+        dbAll(
+            'SELECT exercise, COUNT(*) as sets_count, COALESCE(SUM(is_hang), 0) as hang_events FROM sport_events WHERE user_id = ? AND date = ? GROUP BY exercise',
+            [userId, date]
+        ),
+        isRestDay(userId, date)
+    ]);
+    return { logs, events, isRest };
+}
+
+async function getSportPeriodStats(userId, startDate, endDate) {
+    const rows = await dbAll(
+        `SELECT exercise_name,
+                COALESCE(SUM(count), 0) as total_count,
+                COALESCE(SUM(hang_count), 0) as total_hang,
+                COUNT(DISTINCT date) as active_days
+         FROM sport_logs
+         WHERE user_id = ? AND date >= ? AND date <= ?
+           AND (count > 0 OR COALESCE(hang_count, 0) > 0)
+         GROUP BY exercise_name`,
+        [userId, startDate, endDate]
+    );
+    const activeRow = await dbGet(
+        `SELECT COUNT(DISTINCT date) as total_days
+         FROM sport_logs
+         WHERE user_id = ? AND date >= ? AND date <= ?
+           AND (count > 0 OR COALESCE(hang_count, 0) > 0)`,
+        [userId, startDate, endDate]
+    );
+    const eventsRow = await dbGet(
+        'SELECT COUNT(*) as total_sets FROM sport_events WHERE user_id = ? AND date >= ? AND date <= ?',
+        [userId, startDate, endDate]
+    );
+    return {
+        byExercise: rows,
+        totalDays: activeRow ? activeRow.total_days : 0,
+        totalSets: eventsRow ? eventsRow.total_sets : 0
+    };
+}
+
 // --- СПОРТ: ВЫХОДНЫЕ ДНИ ---
 async function addRestDay(userId, date, reason = 'Выходной') {
     const now = new Date().toISOString();
@@ -1576,7 +1708,8 @@ module.exports = {
 
     getUserByUsername, setUserPassword,
 
-    // Спорт: выходные дни
+    // Спорт: логи, события, статистика и выходные дни
+    logSportEvent, undoLastSportEvent, getSportDayStats, getSportPeriodStats,
     addRestDay, removeRestDay, isRestDay, getRestDays, addSundaysAsRestDays,
 
     // Счетчики использования

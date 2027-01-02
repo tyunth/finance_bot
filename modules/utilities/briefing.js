@@ -32,13 +32,13 @@ async function sendMorningBriefing(bot, chatId) {
 
         // 2. Спорт (только если модуль включен)
         if (hasSport) {
-            dataContext.sport = { yesterday: null, todayBlocks: [] };
+            dataContext.sport = { yesterday: null, today: null };
             try {
                 const yesterdaySummary = await sport.getDailySummary(chatId, -1);
                 const todaySummary = await sport.getDailySummary(chatId, 0);
-                
+
                 dataContext.sport.yesterday = yesterdaySummary;
-                dataContext.sport.todayBlocks = todaySummary ? todaySummary.blocks : [];
+                dataContext.sport.today = todaySummary;
             } catch(e) { console.error('Ошибка спорта:', e.message); }
         }
 
@@ -55,7 +55,7 @@ async function sendMorningBriefing(bot, chatId) {
             [], 
             [], 
             dataContext.sport ? dataContext.sport.yesterday : null,
-            dataContext.sport ? dataContext.sport.todayBlocks : null,
+            dataContext.sport ? dataContext.sport.today : null,
             word,
             { includeSport: hasSport, includeWords: hasWords }
         );
@@ -81,6 +81,13 @@ async function sendMorningBriefing(bot, chatId) {
                 // Лучше некрасивая сводка, чем никакой.
                 await bot.telegram.sendMessage(chatId, safeText); 
             }
+        }
+
+        // 4. Если вчера спорт пустой (и не выходной) — присылаем быструю форму за вчера
+        if (hasSport) {
+            await sport.sendYesterdayQuickPrompt(bot, chatId).catch(e => {
+                console.error('Sport yesterday prompt error:', e.message);
+            });
         }
     } catch (e) { console.error('Morning Briefing Error:', e); }
 }

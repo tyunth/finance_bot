@@ -16,7 +16,7 @@ function buildMorningSystemPrompt({ includeWords, includeSport }) {
     sections.push(`${idx}. 🗓 **Планы:** (Календарь. Если пусто — не пиши раздел).`);
     idx++;
     if (includeSport) {
-        sections.push(`${idx}. 🏋️‍♂️ **Спорт:**\n   - *Вчера:* (Дай оценку одной фразой в зависимости от процента. Если 0% — мягко пожури. Если 100% — похвали).\n   - *Сегодня:* По плану: {Перечисли названия блоков, если есть}. Подробнее по команде /sport"!`);
+        sections.push(`${idx}. 🏋️‍♂️ **Спорт:**\n   - *Вчера:* (Если isRest=true — похвали за отдых; если hasActivity=true — кратко перечисли цифры отжиманий, приседаний, подтягиваний и виса на турнике; если пусто — коротко напомни добавить за вчера).\n   - *Сегодня:* Отжимания, приседания, подтягивания (/sport).`);
     }
 
     return `
@@ -46,22 +46,22 @@ const SYSTEM_PROMPT_ENGLISH = `
 }
 `;
 
-async function generateMorningBriefing(weather, calendar, todo, sportYesterday, sportTodayBlocks, englishWord, options = {}) {
+async function generateMorningBriefing(weather, calendar, todo, sportYesterday, sportToday, englishWord, options = {}) {
     const model = genAI.getGenerativeModel({ model: "gemini-2.5-flash" });
     const includeWords = options.includeWords !== undefined
         ? Boolean(options.includeWords && englishWord)
         : Boolean(englishWord);
     const includeSport = options.includeSport !== undefined
         ? Boolean(options.includeSport)
-        : ((sportYesterday !== null && sportYesterday !== undefined) || (Array.isArray(sportTodayBlocks) && sportTodayBlocks.length > 0));
+        : Boolean(sportYesterday || sportToday);
 
     const dataLines = [
         `[WEATHER]: ${JSON.stringify(weather)}`,
         `[CALENDAR]: ${JSON.stringify(calendar)}`
     ];
     if (includeSport) {
-        dataLines.push(`[SPORT_YESTERDAY]: ${JSON.stringify(sportYesterday || { percent: 0 })}`);
-        dataLines.push(`[SPORT_TODAY_BLOCKS]: ${JSON.stringify(sportTodayBlocks || [])}`);
+        dataLines.push(`[SPORT_YESTERDAY]: ${JSON.stringify(sportYesterday || { hasActivity: false })}`);
+        dataLines.push(`[SPORT_TODAY]: ${JSON.stringify(sportToday || { hasActivity: false })}`);
     }
     if (includeWords) {
         dataLines.push(`[ENGLISH_WORD]: ${JSON.stringify(englishWord)}`);

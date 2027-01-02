@@ -1,124 +1,188 @@
 const { Markup } = require('telegraf');
 const db = require('../../db');
-const ai = require('./sport.ai'); // Подключаем локальный AI
 
-// --- ОТРИСОВКА МЕНЮ ---
-async function renderMainMenu(ctx) {
-    const userId = ctx.from.id;
-    const today = new Date().toISOString().split('T')[0];
-    
-    // 1. Проверяем, выходной ли сегодня
-    const isRest = await db.isRestDay(userId, today);
-    
-    if (isRest) {
-        return ctx.reply(
-            '😴 *Сегодня выходной!*\nОтдыхай и набирайся сил 💪',
-            { 
-                parse_mode: 'Markdown',
-                ...Markup.inlineKeyboard([
-                    [Markup.button.callback('✅ Всё равно тренироваться', 'sport_cancel_rest')],
-                    [Markup.button.callback('📅 Управление выходными', 'sport_rest_menu')]
-                ])
-            }
-        );
-    }
-    
-    // 2. Ищем активный план
-    const planRow = await db.dbGet('SELECT * FROM sport_plans WHERE user_id = ? AND is_active = 1', [userId]);
-    
-    if (!planRow) {
-        return ctx.reply(
-            '🏋️‍♂️ План тренировок не найден.\nНапиши мне что-то вроде: "Утром зарядка, а днем 50 подтягиваний"',
-            Markup.inlineKeyboard([
-                [Markup.button.callback('📝 Создать план', 'sport_new')],
-                [Markup.button.callback('📅 Управление выходными', 'sport_rest_menu')]
-            ])
-        );
-    }
+// 3 базовых упражнения (канонические имена для годовой аналитики)
+const EXERCISES = [
+    { key: 'pushups', name: 'Отжимания', shortName: 'Отжим', icon: '💪', steps: [1, 5, 10], allowHang: false },
+    { key: 'squats', name: 'Приседания', shortName: 'Присед', icon: '🦵', steps: [1, 5, 10], allowHang: false },
+    { key: 'pullups', name: 'Подтягивания', shortName: 'Турник', icon: '🏋️', steps: [1, 5, 10], allowHang: true }
+];
 
-    let plan;
-    try { plan = JSON.parse(planRow.plan_data); } catch (e) { return ctx.reply('Ошибка данных плана.'); }
+const EXERCISE_BY_KEY = Object.fromEntries(EXERCISES.map(e => [e.key, e]));
 
-    const logs = await db.dbAll('SELECT * FROM sport_logs WHERE user_id = ? AND date = ?', [userId, today]);
-    
-    let msg = `📅 *${today}* — ${plan.title || 'Тренировка'}\n\n`;
-    const inlineButtons = [];
+// Текущая дата в часовом поясе Казахстана (UTC+5)
+function getLocalDateStr(offsetDays = 0) {
+    const ms = Date.now() + 5 * 3600 * 1000 + offsetDays * 86400 * 1000;
+    return new Date(ms).toISOString().slice(0, 10);
+}
 
-    // --- ПРОХОД ПО БЛОКАМ ---
-    if (plan.blocks && Array.isArray(plan.blocks)) {
-        plan.blocks.forEach((block, bIndex) => {
-            // Заголовок блока
-            msg += `🔹 *${block.name}*\n`;
-            
-            // Считаем прогресс блока для кнопки "Весь блок выполнен"
-            let allItemsDone = true;
-            let hasCheckItems = false; // Есть ли упражнения-галочки
+function formatRuDate(dateStr) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || ''));
+    if (!m) return String(dateStr || '');
+    return `${m[3]}.${m[2]}.${m[1]}`;
+}
 
-            if (block.items) {
-                block.items.forEach((item, iIndex) => {
-                    const log = logs.find(l => l.exercise_name === item.name);
-                    const current = log ? log.count : 0;
-                    const target = item.target || 1;
-                    const isDone = current >= target;
-                    
-                    if (!isDone) allItemsDone = false;
-                    if (item.type === 'check') hasCheckItems = true;
+function formatShortRuDate(dateStr) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateStr || ''));
+    if (!m) return String(dateStr || '');
+    return `${m[3]}.${m[2]}`;
+}
 
-                    // ОТОБРАЖЕНИЕ
-                    if (item.type === 'check') {
-                        // Обычная строка: ✅ Зарядка
-                        const icon = isDone ? '✅' : '⭕️';
-                        msg += `${icon} ${item.name}\n`;
-                    } else {
-                        // Строка со счетчиком: [||||....] 15/50 Отжимания
-                        const percent = Math.min(100, Math.round((current / target) * 100));
-                        // Рисуем мини-бар из 5 символов
-                        const filled = Math.floor(percent / 20); 
-                        const bar = '▮'.repeat(filled) + '▯'.repeat(5 - filled);
-                        
-                        msg += `${isDone ? '✅' : '💪'} *${item.name}*: ${bar} ${current}/${target}\n`;
-                        
-                        // Добавляем КНОПКУ ПЛЮСА, если не выполнено
-                        if (!isDone) {
-                            const step = item.step || 1;
-                            // Кнопка: sport_inc_БЛОК_УПР_ШАГ
-                            inlineButtons.push([
-                                Markup.button.callback(`+${step} ${item.name}`, `sport_inc_${bIndex}_${iIndex}_${step}`)
-                            ]);
-                        }
-                    }
-                });
-            }
-            msg += '\n';
+function getDateLabel(dateStr) {
+    const today = getLocalDateStr(0);
+    const yesterday = getLocalDateStr(-1);
+    if (dateStr === today) return `Сегодня (${formatRuDate(dateStr)})`;
+    if (dateStr === yesterday) return `Вчера (${formatRuDate(dateStr)})`;
+    return formatRuDate(dateStr);
+}
 
-            // Если в блоке есть галочки и он не выполнен целиком -> Кнопка "Сделать всё"
-            if (hasCheckItems && !allItemsDone) {
-                inlineButtons.push([
-                    Markup.button.callback(`✅ Выполнить "${block.name}"`, `sport_done_blk_${bIndex}`)
-                ]);
-            }
-        });
+function extractDaySummary(logs, isRest) {
+    const find = (name) => logs.find(l => l.exercise_name === name);
+    const pushups = find('Отжимания')?.count || 0;
+    const squats = find('Приседания')?.count || 0;
+    const pullLog = find('Подтягивания');
+    const pullups = pullLog?.count || 0;
+    const hangCount = pullLog?.hang_count || 0;
+    const hasActivity = pushups > 0 || squats > 0 || pullups > 0 || hangCount > 0;
+    return { pushups, squats, pullups, hangCount, isRest, hasActivity };
+}
+
+async function buildDayView(userId, dateStr, banner = '') {
+    const { logs, events, isRest } = await db.getSportDayStats(userId, dateStr);
+    const today = getLocalDateStr(0);
+    const yesterday = getLocalDateStr(-1);
+
+    const lines = [];
+    if (banner) lines.push(banner, '');
+    lines.push(`🏋️‍♂️ *Спорт — ${getDateLabel(dateStr)}*`);
+    if (isRest) lines.push('😴 _Выходной день_');
+    lines.push('');
+
+    const rows = [];
+
+    for (const ex of EXERCISES) {
+        const log = logs.find(l => l.exercise_name === ex.name);
+        const ev = events.find(e => e.exercise === ex.name);
+        const count = log ? (log.count || 0) : 0;
+        const hangCount = log ? (log.hang_count || 0) : 0;
+        const setsCount = ev ? (ev.sets_count || 0) : 0;
+
+        const details = [];
+        if (setsCount > 0) details.push(`подх.: ${setsCount}`);
+        if (ex.allowHang && hangCount > 0) details.push(`вис: ${hangCount}`);
+        const suffix = details.length ? ` _(${details.join(', ')})_` : '';
+
+        lines.push(`${ex.icon} *${ex.name}:* *${count}*${suffix}`);
+
+        const btnRow = [];
+        if (ex.allowHang) {
+            btnRow.push(Markup.button.callback(`${ex.icon} +0 вис`, `sport_add_${dateStr}_${ex.key}_0`));
+            ex.steps.forEach(s => {
+                btnRow.push(Markup.button.callback(`+${s}`, `sport_add_${dateStr}_${ex.key}_${s}`));
+            });
+        } else {
+            ex.steps.forEach((s, idx) => {
+                const label = idx === 0 ? `${ex.icon} ${ex.shortName} +${s}` : `+${s}`;
+                btnRow.push(Markup.button.callback(label, `sport_add_${dateStr}_${ex.key}_${s}`));
+            });
+        }
+        btnRow.push(Markup.button.callback('↩️', `sport_undo_${dateStr}_${ex.key}`));
+        rows.push(btnRow);
     }
 
-    // Управление
-    inlineButtons.push([
-        Markup.button.callback('🔄 Обновить', 'sport_refresh'),
-        Markup.button.callback('⚙️ Новый план', 'sport_new')
+    const switchBtn = dateStr === today
+        ? Markup.button.callback(`📅 Вчера (${formatShortRuDate(yesterday)})`, `sport_view_${yesterday}`)
+        : Markup.button.callback(`📅 Сегодня (${formatShortRuDate(today)})`, `sport_view_${today}`);
+
+    rows.push([
+        switchBtn,
+        Markup.button.callback('📊 Статистика', 'sport_stats')
     ]);
 
-    // Управление выходными - всегда добавляем
-    inlineButtons.push([
-        Markup.button.callback('📅 Выходные', 'sport_rest_menu')
+    rows.push([
+        Markup.button.callback(isRest ? '✅ Убрать выходной' : '😴 Выходной', `sport_rest_toggle_${dateStr}`),
+        Markup.button.callback('📅 График выходных', 'sport_rest_menu')
+    ]);
+
+    return {
+        text: lines.join('\n'),
+        extra: {
+            parse_mode: 'Markdown',
+            ...Markup.inlineKeyboard(rows)
+        }
+    };
+}
+
+// --- ОТРИСОВКА МЕНЮ ---
+async function renderMainMenu(ctx, dateStr = null, banner = '') {
+    const userId = ctx.from.id;
+    const targetDate = dateStr || getLocalDateStr(0);
+    const { text, extra } = await buildDayView(userId, targetDate, banner);
+
+    try {
+        if (ctx.callbackQuery) {
+            await ctx.editMessageText(text, extra);
+        } else {
+            await ctx.reply(text, extra);
+        }
+    } catch (e) {
+        if (!String(e?.description || e?.message || '').includes('message is not modified')) {
+            console.error('Sport render error:', e.message);
+        }
+    }
+}
+
+async function renderStats(ctx) {
+    const userId = ctx.from.id;
+    const today = getLocalDateStr(0);
+    const yearStart = `${today.slice(0, 4)}-01-01`;
+    const monthStart = `${today.slice(0, 7)}-01`;
+    const weekStart = getLocalDateStr(-6);
+
+    const [week, month, year] = await Promise.all([
+        db.getSportPeriodStats(userId, weekStart, today),
+        db.getSportPeriodStats(userId, monthStart, today),
+        db.getSportPeriodStats(userId, yearStart, today)
+    ]);
+
+    const formatBlock = (title, stats) => {
+        const getVal = (name) => stats.byExercise.find(r => r.exercise_name === name) || { total_count: 0, total_hang: 0, active_days: 0 };
+        const push = getVal('Отжимания');
+        const squat = getVal('Приседания');
+        const pull = getVal('Подтягивания');
+
+        return [
+            `*${title}* _(активных дней: ${stats.totalDays}, подходов: ${stats.totalSets})_`,
+            `💪 Отжимания: *${push.total_count}*`,
+            `🦵 Приседания: *${squat.total_count}*`,
+            `🏋️ Подтягивания: *${pull.total_count}*` + (pull.total_hang > 0 ? ` _(вис: ${pull.total_hang} раз)_` : '')
+        ].join('\n');
+    };
+
+    const msg = [
+        '📊 *Статистика тренировок*',
+        '',
+        formatBlock('Последние 7 дней', week),
+        '',
+        formatBlock(`Месяц (${today.slice(0, 7)})`, month),
+        '',
+        formatBlock(`Год (${today.slice(0, 4)})`, year)
+    ].join('\n');
+
+    const kb = Markup.inlineKeyboard([
+        [Markup.button.callback('⬅️ К тренировке', `sport_view_${today}`)]
     ]);
 
     try {
         if (ctx.callbackQuery) {
-            await ctx.editMessageText(msg, { parse_mode: 'Markdown', ...Markup.inlineKeyboard(inlineButtons) });
+            await ctx.editMessageText(msg, { parse_mode: 'Markdown', ...kb });
         } else {
-            await ctx.reply(msg, { parse_mode: 'Markdown', ...Markup.inlineKeyboard(inlineButtons) });
+            await ctx.reply(msg, { parse_mode: 'Markdown', ...kb });
         }
-    } catch (e) { 
-        console.error('Render error (swallowing):', e.message); 
+    } catch (e) {
+        if (!String(e?.description || e?.message || '').includes('message is not modified')) {
+            console.error('Sport stats error:', e.message);
+        }
     }
 }
 
@@ -126,85 +190,103 @@ async function renderMainMenu(ctx) {
 async function handleCallback(ctx) {
     const data = ctx.callbackQuery.data;
     const userId = ctx.from.id;
-    const today = new Date().toISOString().split('T')[0];
+    const today = getLocalDateStr(0);
 
-    // 1. Инкремент (+1, +10)
-    if (data.startsWith('sport_inc_')) {
-        const [_, __, bIndex, iIndex, stepStr] = data.split('_');
-        const bIdx = parseInt(bIndex);
-        const iIdx = parseInt(iIndex);
-        const step = parseInt(stepStr);
+    // 1. Добавление повторений или виса: sport_add_YYYY-MM-DD_key_delta
+    if (data.startsWith('sport_add_')) {
+        const m = /^sport_add_(\d{4}-\d{2}-\d{2})_([a-z]+)_(\d+)$/.exec(data);
+        if (!m) return ctx.answerCbQuery();
+        const [, dateStr, key, deltaStr] = m;
+        const ex = EXERCISE_BY_KEY[key];
+        if (!ex) return ctx.answerCbQuery();
 
-        await updateLog(userId, today, bIdx, iIdx, step, false); 
-        await ctx.answerCbQuery(`+${step}!`);
+        const delta = parseInt(deltaStr, 10);
+        const isHang = (ex.allowHang && delta === 0) ? 1 : 0;
+        const source = dateStr === today ? 'bot_today' : 'bot_yesterday';
+
+        await db.logSportEvent(userId, dateStr, ex.name, delta, { isHang, source });
+        await ctx.answerCbQuery(isHang ? 'Вис на турнике записан (+0)' : `${ex.shortName} +${delta}`);
+        return renderMainMenu(ctx, dateStr);
     }
 
-    // 2. Выполнить весь блок
-    if (data.startsWith('sport_done_blk_')) {
-        const bIdx = parseInt(data.split('_')[3]);
-        
-        const planRow = await db.dbGet('SELECT plan_data FROM sport_plans WHERE user_id = ? AND is_active = 1', [userId]);
-        if (planRow) {
-            const plan = JSON.parse(planRow.plan_data);
-            const block = plan.blocks[bIdx];
-            if (block) {
-                for (const item of block.items) {
-                    const target = item.target || 1; 
-                    await setLogDone(userId, today, item.name, target);
-                }
-            }
+    // 2. Откат последнего подхода: sport_undo_YYYY-MM-DD_key
+    if (data.startsWith('sport_undo_')) {
+        const m = /^sport_undo_(\d{4}-\d{2}-\d{2})_([a-z]+)$/.exec(data);
+        if (!m) return ctx.answerCbQuery();
+        const [, dateStr, key] = m;
+        const ex = EXERCISE_BY_KEY[key];
+        if (!ex) return ctx.answerCbQuery();
+
+        const removed = await db.undoLastSportEvent(userId, dateStr, ex.name);
+        if (!removed) {
+            return ctx.answerCbQuery(`За ${formatShortRuDate(dateStr)} нет подходов для отмены`);
         }
-        await ctx.answerCbQuery('Блок выполнен!');
+        const label = removed.is_hang ? 'отменён вис (+0)' : `отменено +${removed.delta}`;
+        await ctx.answerCbQuery(`${ex.shortName}: ${label}`);
+        return renderMainMenu(ctx, dateStr);
     }
 
-    if (data === 'sport_refresh') {
+    // 3. Переключение даты: sport_view_YYYY-MM-DD
+    if (data.startsWith('sport_view_')) {
+        const dateStr = data.replace('sport_view_', '');
+        await ctx.answerCbQuery();
+        return renderMainMenu(ctx, dateStr);
+    }
+
+    // 4. Быстрое переключение выходного для выбранного дня: sport_rest_toggle_YYYY-MM-DD
+    if (data.startsWith('sport_rest_toggle_')) {
+        const dateStr = data.replace('sport_rest_toggle_', '');
+        const currentlyRest = await db.isRestDay(userId, dateStr);
+        if (currentlyRest) {
+            await db.removeRestDay(userId, dateStr);
+            await ctx.answerCbQuery(`Выходной снят: ${formatShortRuDate(dateStr)}`);
+        } else {
+            await db.addRestDay(userId, dateStr, 'Выходной');
+            await ctx.answerCbQuery(`Отмечен выходной: ${formatShortRuDate(dateStr)}`);
+        }
+        return renderMainMenu(ctx, dateStr);
+    }
+
+    // 5. Статистика
+    if (data === 'sport_stats') {
+        await ctx.answerCbQuery();
+        return renderStats(ctx);
+    }
+
+    if (data === 'sport_refresh' || data === 'sport_back_to_main' || data === 'sport_cancel_rest') {
         await ctx.answerCbQuery('Обновлено');
+        return renderMainMenu(ctx, today);
     }
 
-    if (data === 'sport_new') {
-        await ctx.reply('✍️ Напиши свой план тренировок.\nПример:\n"Утро: разминка. День: 50 подтягиваний (шаг 5), 100 приседаний. Вечер: растяжка."');
-        if(!ctx.session) ctx.session = {};
-        ctx.session.state = { step: 'AWAITING_SPORT_PLAN' };
-        return ctx.answerCbQuery();
-    }
-
-    // Управление выходными днями
+    // 6. Управление выходными днями
     if (data === 'sport_rest_menu') {
         return renderRestMenu(ctx);
     }
 
-    if (data === 'sport_cancel_rest') {
-        // Всё равно тренироваться - просто рендерим обычное меню, игнорируя выходной
-        await ctx.answerCbQuery('Начинаем тренировку!');
-    }
-
-    // --- ОБРАБОТЧИКИ ДЛЯ МЕНЮ ВЫХОДНЫХ ---
     if (data === 'sport_add_rest') {
-        await ctx.reply('📅 Введите дату выходного дня в формате ГГГГ-ММ-ДД (например: 2026-01-15).\nИли нажмите "Сегодня" для сегодняшнего дня.');
         if (!ctx.session) ctx.session = {};
-
-        // Клавиатура для быстрого выбора
-        const quickKeyboard = Markup.inlineKeyboard([
-            [Markup.button.callback('Сегодня', 'sport_add_rest_today')],
-            [Markup.button.callback('Завтра', 'sport_add_rest_tomorrow')]
-        ]);
-
-        await ctx.reply('Быстрый выбор:', quickKeyboard);
         ctx.session.state = { step: 'AWAITING_REST_DATE' };
+        await ctx.answerCbQuery();
+        await ctx.reply(
+            '📅 Введите дату выходного дня в формате ГГГГ-ММ-ДД (например: 2027-01-15) или выберите быстро:',
+            Markup.inlineKeyboard([
+                [
+                    Markup.button.callback('Сегодня', 'sport_add_rest_today'),
+                    Markup.button.callback('Завтра', 'sport_add_rest_tomorrow')
+                ]
+            ])
+        );
         return;
     }
 
     if (data === 'sport_add_rest_today') {
-        const today = new Date().toISOString().split('T')[0];
         await db.addRestDay(userId, today, 'Выходной');
         await ctx.answerCbQuery(`Выходной добавлен: ${today}`);
         return renderRestMenu(ctx);
     }
 
     if (data === 'sport_add_rest_tomorrow') {
-        const tomorrow = new Date();
-        tomorrow.setDate(tomorrow.getDate() + 1);
-        const tomorrowStr = tomorrow.toISOString().split('T')[0];
+        const tomorrowStr = getLocalDateStr(1);
         await db.addRestDay(userId, tomorrowStr, 'Выходной');
         await ctx.answerCbQuery(`Выходной добавлен: ${tomorrowStr}`);
         return renderRestMenu(ctx);
@@ -245,27 +327,23 @@ async function handleCallback(ctx) {
         return renderRestMenu(ctx);
     }
 
-    if (data === 'sport_back_to_main') {
-        return renderMainMenu(ctx);
-    }
-
-    await renderMainMenu(ctx);
+    await ctx.answerCbQuery();
+    return renderMainMenu(ctx, today);
 }
 
 // ---- МЕНЮ УПРАВЛЕНИЯ ВЫХОДНЫМИ ----
 async function renderRestMenu(ctx) {
     const userId = ctx.from.id;
-    const today = new Date().toISOString().split('T')[0];
+    const today = getLocalDateStr(0);
 
-    // Получаем ближайшие выходные дни (от сегодня)
     const restDays = await db.getRestDays(userId, today);
     let restDaysText = '';
 
     if (restDays.length === 0) {
-        restDaysText = '😴 Выходных дней нет.';
+        restDaysText = '😴 Запланированных выходных нет.';
     } else {
         restDaysText = '📅 *Запланированные выходные:*\n';
-        restDays.slice(0, 10).forEach(day => { // Показываем максимум 10 ближайших
+        restDays.slice(0, 10).forEach(day => {
             restDaysText += `• ${day.date} — ${day.reason}\n`;
         });
         if (restDays.length > 10) restDaysText += `... и ещё ${restDays.length - 10} дней\n`;
@@ -290,55 +368,7 @@ async function renderRestMenu(ctx) {
         console.error('Rest menu render error:', e.message);
     }
 
-    await ctx.answerCbQuery();
-}
-
-// --- ХЕЛПЕРЫ БАЗЫ ДАННЫХ ---
-
-async function updateLog(userId, date, bIdx, iIdx, amount, isSet = false) {
-    const planRow = await db.dbGet('SELECT plan_data FROM sport_plans WHERE user_id = ? AND is_active = 1', [userId]);
-    if (!planRow) return;
-    const plan = JSON.parse(planRow.plan_data);
-    
-    if (!plan.blocks[bIdx] || !plan.blocks[bIdx].items[iIdx]) return;
-    const item = plan.blocks[bIdx].items[iIdx];
-    const name = item.name;
-
-    const log = await db.dbGet('SELECT * FROM sport_logs WHERE user_id = ? AND date = ? AND exercise_name = ?', [userId, date, name]);
-    
-    let newCount = 0;
-    if (log) newCount = log.count + amount;
-    else newCount = amount;
-
-    if (log) await db.dbRun('UPDATE sport_logs SET count = ? WHERE id = ?', [newCount, log.id]);
-    else await db.dbRun('INSERT INTO sport_logs (user_id, exercise_name, date, count, is_done) VALUES (?, ?, ?, ?, 0)', [userId, name, date, newCount]);
-}
-
-async function setLogDone(userId, date, name, targetVal) {
-    const log = await db.dbGet('SELECT id FROM sport_logs WHERE user_id = ? AND date = ? AND exercise_name = ?', [userId, date, name]);
-    if (log) await db.dbRun('UPDATE sport_logs SET is_done = 1, count = ? WHERE id = ?', [targetVal, log.id]);
-    else await db.dbRun('INSERT INTO sport_logs (user_id, exercise_name, date, is_done, count) VALUES (?, ?, ?, 1, ?)', [userId, name, date, targetVal]);
-}
-
-// Обработка загрузки текста
-async function handlePlanUpload(ctx) {
-    const text = ctx.message.text;
-    if (!text) return ctx.reply('Жду текст плана...');
-    
-    const loadingMsg = await ctx.reply('🤖 Анализирую план...');
-    const json = await ai.parseSportPlan(text);
-    
-    if (!json || !json.blocks) {
-        return ctx.editMessageText('❌ Не удалось понять план. Попробуй проще.', { chat_id: ctx.chat.id, message_id: loadingMsg.message_id });
-    }
-
-    await db.dbRun('UPDATE sport_plans SET is_active = 0 WHERE user_id = ?', [ctx.from.id]);
-    await db.dbRun('INSERT INTO sport_plans (user_id, title, plan_data, created_at) VALUES (?, ?, ?, ?)', [ctx.from.id, json.title, JSON.stringify(json), new Date().toISOString()]);
-    
-    ctx.session.state = null;
-    try { await ctx.deleteMessage(loadingMsg.message_id); } catch(e){}
-    await ctx.reply('✅ План сохранен!');
-    return renderMainMenu(ctx);
+    if (ctx.callbackQuery) await ctx.answerCbQuery().catch(() => {});
 }
 
 // --- ОБРАБОТКА ВВОДА ДАТЫ ВЫХОДНОГО ---
@@ -346,17 +376,9 @@ async function handleRestDateInput(ctx) {
     const text = ctx.message.text.trim();
     const userId = ctx.from.id;
 
-    // Валидация формата даты: ГГГГ-ММ-ДД
     const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
     if (!dateRegex.test(text)) {
-        await ctx.reply('❌ Неверный формат даты. Используйте ГГГГ-ММ-ДД (например: 2026-01-15)');
-        return;
-    }
-
-    // Проверяем, что дата не в прошлом (сегодня или будущее)
-    const today = new Date().toISOString().split('T')[0];
-    if (text < today) {
-        await ctx.reply('❌ Нельзя добавить выходной в прошлое. Выберите сегодняшнюю или будущую дату.');
+        await ctx.reply('❌ Неверный формат даты. Используйте ГГГГ-ММ-ДД (например: 2027-01-15)');
         return;
     }
 
@@ -373,73 +395,55 @@ async function handleRestDateInput(ctx) {
 
 // --- СВОДКА ДЛЯ AI (BRIEFING) ---
 async function getDailySummary(userId, dateOffset = 0) {
-    const date = new Date();
-    date.setDate(date.getDate() + dateOffset);
-    const dateStr = date.toISOString().split('T')[0];
-
-    const planRow = await db.dbGet('SELECT plan_data FROM sport_plans WHERE user_id = ? AND is_active = 1', [userId]);
-    if (!planRow) return { percent: 0, blocks: [] };
-
-    const plan = JSON.parse(planRow.plan_data);
-    const logs = await db.dbAll('SELECT * FROM sport_logs WHERE user_id = ? AND date = ?', [userId, dateStr]);
-
-    let totalTarget = 0;
-    let totalDone = 0;
-    const blockNames = [];
-
-    if (plan.blocks) {
-        plan.blocks.forEach(block => {
-            blockNames.push(block.name || 'Блок');
-            if (block.items) {
-                block.items.forEach(item => {
-                    const log = logs.find(l => l.exercise_name === item.name);
-                    const current = log ? log.count : 0;
-                    const target = item.target || 1;
-                    if (current >= target) totalDone++;
-                    totalTarget++;
-                });
-            }
-        });
-    }
-
+    const dateStr = getLocalDateStr(dateOffset);
+    const { logs, isRest } = await db.getSportDayStats(userId, dateStr);
+    const summary = extractDaySummary(logs, isRest);
     return {
-        percent: totalTarget > 0 ? Math.round((totalDone / totalTarget) * 100) : 0,
-        blocks: blockNames
+        date: dateStr,
+        ...summary
     };
 }
 
-// --- 🔥 УМНОЕ НАПОМИНАНИЕ (ДЛЯ CRON) ---
+// --- УТРЕННЕЕ ПРЕДЛОЖЕНИЕ ДОБАВИТЬ ЗА ВЧЕРА (ЕСЛИ ПУСТО) ---
+async function sendYesterdayQuickPrompt(bot, userId) {
+    const yesterday = getLocalDateStr(-1);
+    const { logs, isRest } = await db.getSportDayStats(userId, yesterday);
+    const summary = extractDaySummary(logs, isRest);
+
+    if (summary.isRest || summary.hasActivity) return false;
+
+    const { text, extra } = await buildDayView(
+        userId,
+        yesterday,
+        `🌅 *За вчера (${formatShortRuDate(yesterday)}) тренировка не отмечена.*\nЕсли занимался — можно добавить прямо сейчас:`
+    );
+    await bot.telegram.sendMessage(userId, text, extra);
+    return true;
+}
+
+// --- ВЕЧЕРНЕЕ НАПОМИНАНИЕ (ДЛЯ CRON В 20:00) ---
 async function processEveningReminders(bot) {
     console.log('🏃 Проверка вечернего спорта...');
-    
-    // Берем всех пользователей из базы
     const users = await db.dbAll('SELECT * FROM users');
+    const today = getLocalDateStr(0);
 
     for (const user of users) {
-        // 1. Проверяем права (modules string: "finance,sport")
-        const modules = (user.modules || '').split(',');
-        // Если спорта нет в модулях
-        if (!modules.includes('sport') && !modules.includes('all')) {
-            continue;
-        }
+        const modules = (user.modules || '').split(',').map(m => m.trim());
+        if (!modules.includes('sport') && !modules.includes('all')) continue;
 
-        // 2. Проверяем выполнение плана на сегодня
-        const summary = await getDailySummary(user.telegram_id, 0);
-        
-        // Если план есть (summary не null), но выполнен не на 100%
-        if (summary && summary.percent < 100) {
-            try {
-                await bot.telegram.sendMessage(
-                    user.telegram_id,
-                    `🏋️‍♂️ <b>Вечерняя проверка!</b>\nПлан выполнен на ${summary.percent}%.\nНе забудь отметить тренировку!`,
-                    { 
-                        parse_mode: 'HTML',
-                        ...Markup.inlineKeyboard([[Markup.button.callback('💪 Открыть меню', 'sport_refresh')]])
-                    }
-                );
-            } catch (e) {
-                console.error(`Не удалось отправить напоминание юзеру ${user.telegram_id}:`, e.message);
-            }
+        const { logs, isRest } = await db.getSportDayStats(user.telegram_id, today);
+        const summary = extractDaySummary(logs, isRest);
+        if (summary.isRest || summary.hasActivity) continue;
+
+        try {
+            const { text, extra } = await buildDayView(
+                user.telegram_id,
+                today,
+                '🔔 *Вечернее напоминание по спорту!*\nЗа сегодня пока пусто — отметь подходы или выходной:'
+            );
+            await bot.telegram.sendMessage(user.telegram_id, text, extra);
+        } catch (e) {
+            console.error(`Не удалось отправить напоминание юзеру ${user.telegram_id}:`, e.message);
         }
     }
 }
@@ -447,8 +451,9 @@ async function processEveningReminders(bot) {
 module.exports = {
     renderMainMenu,
     handleCallback,
-    handlePlanUpload,
     handleRestDateInput,
     getDailySummary,
-    processEveningReminders // <-- Экспортируем
+    sendYesterdayQuickPrompt,
+    processEveningReminders,
+    getLocalDateStr
 };
